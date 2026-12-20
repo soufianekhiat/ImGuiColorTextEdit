@@ -116,16 +116,21 @@ private:
 	void toggleTrieAutoComplete();
 	void toggleLspBridge();
 	void toggleShowWordAtMouse();
+	void toggleShowQualifiedIdentifierAtMouse();
 	void toggleShowDocPosAtMouse();
 	void toggleLineMarkers();
 	void toggleLineDecorator();
 	void toggleCustomCaret();
 	void toggleCustomLineNumbers();
 	void toggleContextMenus();
+	void toggleFindReplace();
 	void toggleLineBreak();
 	void clearSquiggles();
 
 	void insertSimplifiedChinese();
+	void applyCompoundTransaction();
+	void applyValidatedCompoundTransaction();
+	void applyTransactionAggregation();
 
 	void loadWString();
 
@@ -155,12 +160,14 @@ private:
 	bool demoTrieAutoComplete = false;
 	bool demoLspBridge = false;
 	bool showWordAtMouse = false;
+	bool showQualifiedIdentifierAtMouse = false;
 	bool showDocPosAtMouse = false;
 	bool showLineMarkers = false;
 	bool showLineDecorator = false;
 	bool showCustomCaret = false;
 	bool showCustomLineNumbers = false;
 	bool showContextMenus = false;
+	bool disableFindReplace = false;
 	bool enableUnicodeLineBreakAlgorithm = false;
 	bool showDebugInformation = false;
 	bool showDebugWindow = false;

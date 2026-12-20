@@ -76,7 +76,7 @@ struct TextEditorJulia {
 	}
 
 	static bool followsOperand(TextEditor::Iterator start) {
-		// the previous character tells apart x' (adjoint) from 'x' (character) and 1:n (range) from :n (symbol)
+		// the previous codepoint tells apart x' (adjoint) from 'x' (codepoint) and 1:n (range) from :n (symbol)
 		if (start.hasPrevious()) {
 			const auto c = start.previous();
 			return isIdentifierChar(c) || c == ')' || c == ']' || c == '}' || c == '\'' || c == '.';
@@ -175,7 +175,7 @@ struct TextEditorJulia {
 							fraction = skipDigits(++fraction, end, 16);
 						}
 
-						auto exponent = skipExponent(fraction, end, true);
+						const auto exponent = skipExponent(fraction, end, true);
 
 						if (exponent != fraction) {
 							i = exponent;
@@ -209,7 +209,7 @@ struct TextEditorJulia {
 		return i;
 	}
 
-	static bool isPunctuation(ImWchar character) {
+	static bool isPunctuation(ImWchar codepoint) {
 		// !$%&'()*+,-./:;<=>?@[\]^{|}~ and Unicode operators
 		static const bool punctuation[128] = {
 			false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
@@ -222,12 +222,12 @@ struct TextEditorJulia {
 			false, false, false, false, false, false, false, false, false, false, false,  true,  true,  true,  true, false,
 		};
 
-		if (character < 127) {
-			return punctuation[character];
+		if (codepoint < 127) {
+			return punctuation[codepoint];
 
 		} else {
-			return character == 0xac || character == 0xb1 || character == 0xd7 || character == 0xf7 || character == 0x2212 ||
-				(character >= 0x2190 && character <= 0x2bff);
+			return codepoint == 0xac || codepoint == 0xb1 || codepoint == 0xd7 || codepoint == 0xf7 || codepoint == 0x2212 ||
+				(codepoint >= 0x2190 && codepoint <= 0x2bff);
 		}
 	}
 
@@ -330,7 +330,7 @@ struct TextEditorJulia {
 
 		} else if (c == 'a' || c == 'p' || c == 'm') {
 			// contextual keywords (abstract type, primitive type, mutable struct)
-			auto wordEnd = getIdentifier(start, end);
+			const auto wordEnd = getIdentifier(start, end);
 			const char* second = nullptr;
 
 			if (matchesWord(start, wordEnd, "abstract") || matchesWord(start, wordEnd, "primitive")) {
@@ -351,7 +351,7 @@ struct TextEditorJulia {
 					auto secondEnd = getIdentifier(i, end);
 
 					if (matchesWord(i, secondEnd, second)) {
-						color = TextEditor::Color::declaration;
+						color = TextEditor::Color::keyword;
 						return secondEnd;
 					}
 				}
@@ -361,12 +361,11 @@ struct TextEditorJulia {
 		return start;
 	}
 
-	static const TextEditor::Language* getDefinition() {
+	static TextEditor::Language* getDefinition() {
 		static bool initialized = false;
 		static TextEditor::Language language;
 
 		if (!initialized) {
-			language.name = "Julia";
 			language.singleLineComment = "#";
 			language.commentStart = "#=";
 			language.commentEnd = "=#";
@@ -379,12 +378,12 @@ struct TextEditorJulia {
 			language.stringEscape = '\\';
 
 			static const char* const keywords[] = {
-				"begin", "break", "catch", "continue", "do", "else", "elseif", "end", "export", "false", "finally", "for",
-				"if", "import", "in", "isa", "let", "quote", "return", "true", "try", "using", "where", "while"
+				"baremodule", "begin", "break", "catch", "const", "continue", "do", "else", "elseif", "end", "export",
+				"false", "finally", "for", "function", "global", "if", "import", "let", "in", "isa", "let", "local",
+				"macro", "module", "quote", "return", "struct", "true", "try", "using", "where", "while"
 			};
 
 			static const char* const declarations[] = {
-				"baremodule", "const", "function", "global", "local", "macro", "module", "struct",
 				"AbstractArray", "AbstractChar", "AbstractDict", "AbstractFloat", "AbstractMatrix", "AbstractRange",
 				"AbstractSet", "AbstractString", "AbstractVector", "Any", "Array", "BigFloat", "BigInt", "Bool", "Char",
 				"Complex", "ComplexF32", "ComplexF64", "DataType", "Dict", "Exception", "Expr", "Float16", "Float32",
@@ -409,6 +408,30 @@ struct TextEditorJulia {
 			for (auto& declaration : declarations) { language.declarations.insert(declaration); }
 			for (auto& identifier : identifiers) { language.identifiers.insert(identifier); }
 
+			language.keywordBlocks.emplace_back("module", "end");
+			language.keywordBlocks.emplace_back("struct", "end");
+			language.keywordBlocks.emplace_back("mutable struct", "end");
+			language.keywordBlocks.emplace_back("abstract type", "end");
+			language.keywordBlocks.emplace_back("primitive type", "end");
+			language.keywordBlocks.emplace_back("function", "end");
+			language.keywordBlocks.emplace_back("let", "end");
+			language.keywordBlocks.emplace_back("do", "end");
+			language.keywordBlocks.emplace_back("begin", "end");
+			language.keywordBlocks.emplace_back("if", "end");
+			language.keywordBlocks.emplace_back("if", "elsif");
+			language.keywordBlocks.emplace_back("if", "else");
+			language.keywordBlocks.emplace_back("elsif", "end");
+			language.keywordBlocks.emplace_back("elsif", "else");
+			language.keywordBlocks.emplace_back("else", "end");
+			language.keywordBlocks.emplace_back("for", "end");
+			language.keywordBlocks.emplace_back("while", "end");
+			language.keywordBlocks.emplace_back("try", "catch");
+			language.keywordBlocks.emplace_back("catch", "end");
+			language.keywordBlocks.emplace_back("catch", "else");
+			language.keywordBlocks.emplace_back("catch", "finally");
+			language.keywordBlocks.emplace_back("finally", "end");
+
+			language.isWord = isIdentifierChar;
 			language.isPunctuation = isPunctuation;
 			language.getIdentifier = getIdentifier;
 			language.getNumber = getNumber;

@@ -19,10 +19,12 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -43,11 +45,14 @@ public:
 
 	//
 	// Below is the public API
-	// Public member functions start with an uppercase character to be consistent with Dear ImGui
+	// Public member functions start with an uppercase letter to be consistent with Dear ImGui
 	//
 
 	struct DocPos {
 		// represents the logical position of a glyph in a document expressed as a line number and glyph index (both zero-based)
+		// many API calls use these document positions and the user must ensure they are correct
+		// to avid problems caused by invalid positions, they are normalized (brought into range) before use
+		// this avoids crashes but most certainly does not have the desired effect
 		DocPos() = default;
 		DocPos(size_t line, size_t index) : line(line), index(index) {}
 
@@ -106,8 +111,6 @@ public:
 	inline bool IsWordWrapEnabled() const { return config.wordWrap; }
 	inline void SetReadOnlyEnabled(bool value) { config.readOnly = value; }
 	inline bool IsReadOnlyEnabled() const { return config.readOnly; }
-	inline void SetFindReplaceEnabled(bool value) { config.findReplaceEnabled = value; if (!value) { closeFindReplace(); } }
-	inline bool IsFindReplaceEnabled() const { return config.findReplaceEnabled; }
 	inline void SetCaretsVisible(bool value) { config.caretsVisible = value; }
 	inline bool IsCaretsVisible() const { return config.caretsVisible; }
 	inline void SetAutoIndentEnabled(bool value) { config.autoIndent = value; }
@@ -137,8 +140,10 @@ public:
 	inline bool IsSmoothScrollingEnabled() const { return config.smoothScrolling; }
 	inline void SetShowCurrentLineHighlightEnabled(bool value) { config.showCurrentLineHighlight = value; }
 	inline bool IsShowCurrentLineHighlightEnabled() const { return config.showCurrentLineHighlight; }
-	inline void SetShowMatchingBrackets(bool value) { config.showMatchingBrackets = value; if (!value) { config.lineFolding = false; } }
+	inline void SetShowMatchingBrackets(bool value) { config.showMatchingBrackets = value; }
 	inline bool IsShowingMatchingBrackets() const { return config.showMatchingBrackets; }
+	inline void SetShowCodeBlockLines(bool value) { config.showCodeBlockLines = value; }
+	inline bool IsShowingCodeBlockLines() const { return config.showCodeBlockLines; }
 	inline void SetCompletePairedGlyphs(bool value) { config.completePairedGlyphs = value; }
 	inline bool IsCompletingPairedGlyphs() const { return config.completePairedGlyphs; }
 	inline void SetLineFoldingEnabled(bool value) { config.lineFolding = value; if (value) { config.showMatchingBrackets = true; } }
@@ -151,6 +156,13 @@ public:
 	inline size_t GetDecorationLeftMargin() const { return config.decorationMargin; }
 	inline void SetTextLeftMargin(size_t value) { config.textMargin = value; }
 	inline size_t GetTextLeftMargin() const { return config.textMargin; }
+
+	// DEPRECATED in release 1.93.1:
+	//
+	// void SetFindReplaceEnabled(bool value);
+	// bool IsFindReplaceEnabled() const;
+	//
+	// these have been replaced with configurable key mappings (see docs/keyMappings.md for details)
 
 	// load new text into editor (see note below on cursor and scroll manipulation after setting new text)
 	// none of the SetText create transactions or call configured change callbacks
@@ -197,19 +209,71 @@ public:
 	inline std::u32string GetTextAsU32String() const { return document.getUnicodeText<char32_t>(); }
 #endif
 
-	// get part of text from editor as UTF-8 encoded strings
+	// get part of the editor's text as UTF-8 encoded strings
  	inline std::string GetSectionText(DocPos start, DocPos end) const { return document.getSectionText(normalizePos(start), normalizePos(end)); }
-	inline std::string GetSectionText(const DocSelection& selection) const { return GetSectionText(selection.start, selection.end); }
+	inline std::string GetSectionText(const DocSelection& selection) const { return document.getSectionText(selection); }
 	inline std::string GetCursorText(size_t cursor) const { return cursor < cursors.size() ? document.getSectionText(cursors[cursor].getSelectionStart(), cursors[cursor].getSelectionEnd()) : ""; }
 	inline std::string GetLineText(size_t line) const { return line < document.size() ? document.getSectionText(DocPos(line, 0), document.getEndOfLine(DocPos(line, 0))) : ""; }
 	inline std::vector<ImWchar> GetLineCodePoints(size_t line) const { return line < document.size() ? document.getLineCodePoints(line) : std::vector<ImWchar>(); }
+	inline ImWchar GetCodePoint(DocPos pos) const { return document.getCodePoint(normalizePos(pos)); }
 
 	// replace text in editor (new text must be UTF-8 encoded)
-	// replace functions do create undoable transactions and execute configured callbacks
-	inline void ReplaceAllText(const std::string_view& text) { replaceSectionText(document.getTop(), document.getBottom(), text); }
-	inline void ReplaceSectionText(DocPos start, DocPos end, const std::string_view& text) { replaceSectionText(normalizePos(start), normalizePos(end), text); }
-	inline void ReplaceSectionText(const DocSelection& selection, const std::string_view& text) { ReplaceSectionText(selection.start, selection.end, text); }
-	inline void InsertSectionText(DocPos pos, const std::string_view& text) { insertSectionText(normalizePos(pos), text); }
+	// replace and insert functions create undoable transactions and execute configured callbacks
+	// after any of these calls, the cursor is set to the end of the action, made visible and additional cursors are cancelled
+	inline void ReplaceAllText(const std::string_view& text) { if (!config.readOnly) replaceSectionText(document.getTop(), document.getBottom(), text); }
+	inline void ReplaceSectionText(DocPos start, DocPos end, const std::string_view& text) { if (!config.readOnly) replaceSectionText(normalizePos(start), normalizePos(end), text); }
+	inline void ReplaceSectionText(const DocSelection& selection, const std::string_view& text) { if (!config.readOnly) ReplaceSectionText(selection.start, selection.end, text); }
+	inline void InsertSectionText(DocPos pos, const std::string_view& text) { if (!config.readOnly) insertSectionText(normalizePos(pos), text); }
+
+	// change description for:
+	//	a) requesting multiple document changes in a single transaction
+	//		the insert flag determines if the change is an insert (true) or a delete (false)
+	//		the start parameter refers to the insert point or the start of the delete
+	//		the end parameters refer to the end of the deleted text or the end of the inserted text
+	//		the text parameter contains the inserted text (UTF-8 encoded) (has no meaning for deletes)
+	//	b) receiving change reports through the notification callback
+	//		the insert flag determines if the change was an insert (true) or a delete (false)
+	//		the start parameters refer to the insert point or the start of the delete
+	//		the end parameters refer to the end of the deleted text or the end of the inserted text
+	//		the text parameter contains the inserted or deleted text (UTF-8 encoded)
+	struct Change {
+		// constructors
+		Change() = default;
+		Change(DocPos pos, const std::string_view& text) : insert(true), start(pos), end(adjustPosForInsert(pos, text)), text(text) {}
+		Change(DocPos start, DocPos end) : insert(false), start(start), end(end) {}
+
+		// properties
+		bool insert;
+		DocPos start;
+		DocPos end;
+		std::string text;
+	};
+
+	// list of changes to be applied by ApplyChanges or reported through the SetTransactionCallback
+	struct Changes : public std::vector<Change> {
+		// add changes
+		inline void insertText(DocPos pos, const std::string_view& text) { emplace_back(pos, text); }
+		inline void deleteText(DocPos start, DocPos end) { emplace_back(start, end); }
+
+		// validate list of changes and sort changes bottom to top so coordinates are not effected by previous changes
+		// returns a new list on success or std::nullopt if coordinates are not valid or ranges are overlapping
+		std::optional<Changes> validateAndOrder(const TextEditor& editor) const;
+
+		// apply list of changes to specified document position and return new position after all changes are applied
+		DocPos applyChangesToPosition(const TextEditor& editor, DocPos pos) const;
+	};
+
+	// apply list of changes to the document as a single undoable transaction
+	// changes are executed in order and caller must insure that document coordinates are valid
+	// best strategy is to provide changes from bottom to top so coordinates are not effected by previous changes
+	// if you like to express changes in any order, use the validateAndOrder helper in the Changes struct
+	// document coordinates are normalized before applying each change (ensuring there is no crash caused by out-of-range positions)
+	// if there is a mistake, the outcome will not be as expected just like all other postion related API calls
+	// the optional cursor parameters sets the cursor at the end of the transaction
+	// if optional cursor is not specified, the cursor will be placed at the end of the last change
+	// in both cases, the cursor is made visible
+	// note: configured callbacks are executed
+	inline void ApplyChanges(const Changes& changes, std::optional<DocPos> cursor=std::nullopt) { if (!config.readOnly) applyChanges(changes, cursor); }
 
 	// clear the editor
 	inline void ClearText() { SetText(""); }
@@ -218,12 +282,12 @@ public:
 	inline bool IsEmpty() const { return document.isEmpty(); }
 	inline size_t GetLineCount() const { return document.size(); }
 
-	// render the text editor in a Dear ImGui context
+	// render the text editor in a Dear ImGui context and handle keyboard and mouse interactions
 	// note: if you overwrite windowFlags to for instance add ImGuiWindowFlags_NoSavedSettings
-	// ensure you keep the default as they are required for the editor
+	// ensure you keep the defaults as they are required by the editor
 	// - ImGuiWindowFlags_NoMove to ensure mouse drag event are passed to the editor
 	// - ImGuiWindowFlags_HorizontalScrollbar to ensure a horizontal scrollbar is rendered when required
-	inline bool Render(const char* title, const ImVec2& size=ImVec2(), ImGuiChildFlags childFlags=0, ImGuiWindowFlags windowFlags=ImGuiWindowFlags_NoMove | ImGuiWindowFlags_HorizontalScrollbar) { return render(title, size, childFlags, windowFlags); }
+	inline bool Render(const char* title, const ImVec2& size=ImVec2(), ImGuiChildFlags childFlags=ImGuiChildFlags_None, ImGuiWindowFlags windowFlags=ImGuiWindowFlags_NoMove | ImGuiWindowFlags_HorizontalScrollbar) { return render(title, size, childFlags, windowFlags); }
 
 	// programmatically set focus on the editor
 	inline void SetFocus() { focusOnEditor = true; }
@@ -253,6 +317,10 @@ public:
 
 	// the widgets must outlive their use by the editor (nullptr: none)
 	inline void SetInlineWidgets(const InlineWidgets* value) { config.inlineWidgets = value; }
+
+	// transaction aggregation support
+	inline void StartTransactionAggregation() { transactions.startAggregation(cursors); }
+	inline void EndTransactionAggregation() { transactions.endAggregation(); }
 
 	// manipulate cursors and selections (line numbers are zero-based)
 	inline void SelectAll() { selectAll(); }
@@ -286,8 +354,32 @@ public:
 	inline DocPos GetDocPosAtMousePos(const ImVec2& mousePos) const { return  getDocPosAtMousePos(mousePos); }
 	inline std::string GetWordAtMousePos(const ImVec2& mousePos) const { return getWordAtMousePos(mousePos); }
 
+	// get information about a codepoint at a specified location (as determined by the current language definition)
+	inline bool IsWord(DocPos pos) const { return document.isWord(document.getCodePoint(normalizePos(pos))); }
+	inline bool IsKeyword(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::keyword; }
+	inline bool IsDeclaration(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::declaration; }
+	inline bool IsIdentifier(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::identifier; }
+	inline bool IsNumber(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::number; }
+	inline bool IsString(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::string; }
+	inline bool IsWhiteSpace(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::whitespace; }
+	inline bool IsPunctuation(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::punctuation; }
+	inline bool IsComment(DocPos pos) const { return document.getColor(normalizePos(pos)) == Color::comment; }
+
+	// get text at specified location based on category
+	// returns empty string if codepoint at location is of different category or if language is not specified
+	inline std::string GetWord(DocPos pos) const { return document.getSectionText(document.getWholeWord(normalizePos(pos))); }
+	inline std::string GetKeyword(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::keyword); }
+	inline std::string GetDeclaration(DocPos pos) const  { return document.getTextByLanguageToken(normalizePos(pos), Color::declaration); }
+	inline std::string GetIdentifier(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::identifier); }
+	inline std::string GetNumber(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::number); }
+	inline std::string GetString(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::string); }
+	inline std::string GetWhiteSpace(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::whitespace); }
+	inline std::string GetPunctuation(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::punctuation); }
+	inline std::string GetComment(DocPos pos) const { return document.getTextByLanguageToken(normalizePos(pos), Color::comment); }
+	inline std::string GetQualifiedIdentifier(DocPos pos) const { return document.getQualifiedIdentifier(normalizePos(pos)); }
+
 	// scrolling support
-	enum class Scroll {
+	enum class Scroll : char {
 		alignTop,
 		alignMiddle,
 		alignBottom
@@ -324,6 +416,14 @@ public:
 	inline float GetLineHeight() const { return glyphSize.y; }
 	inline float GetGlyphWidth() const { return glyphSize.x; }
 
+	// coordinate validation
+	inline DocPos NormalizePos(DocPos pos) const { return normalizePos(pos); }
+	inline VisPos NormalizePos(VisPos pos) const { return normalizePos(pos); }
+
+	// coordinate normalization
+	inline bool IsValidPos(DocPos pos) const { return isValidPos(pos); }
+	inline bool IsValidPos(VisPos pos) const { return isValidPos(pos); }
+
 	// coordinate transformation
 	inline VisPos DocPos2VisPos(DocPos pos) const { return docPos2VisPos(normalizePos(pos)); }
 	inline DocPos VisPos2DocPos(VisPos pos) const { return visPos2DocPos(normalizePos(pos)); }
@@ -339,14 +439,8 @@ public:
 	inline bool IsVisPosOverGlyph(VisPos pos) const { return typeSetter.isVisPosOverGlyph(normalizePos(pos)); }
 
 	// find start or end of word from provided position
-	// if wordOnly = true, it only looks for sequences of glyphs that can make up words/symbols (letter and numbers)
-	// if wordOnly = false, it also recognizes whitespace sequences or non-word sequences
-	inline DocPos FindWordStart(DocPos pos, bool wordOnly=false) const { return document.findWordStart(normalizePos(pos), wordOnly); }
-	inline DocPos FindWordEnd(DocPos pos, bool wordOnly=false) const { return document.findWordEnd(normalizePos(pos), wordOnly); }
-
-	// given a specified document location, match codepoints left and right on that line and return discovered context as a string
-	// a callback function must be provided that determines if a codepoint meets the intended context requirements
-	inline std::string GetContext(DocPos pos, std::function<bool(ImWchar)> isContext) const { return document.getContext(normalizePos(pos), isContext); }
+	inline DocPos FindWordStart(DocPos pos) const { return document.findWordStart(normalizePos(pos)); }
+	inline DocPos FindWordEnd(DocPos pos) const { return document.findWordEnd(normalizePos(pos)); }
 
 	// find/replace support (strings must be UTF-8 encoded)
 	inline void SelectFirstOccurrenceOf(const std::string_view& text, bool caseSensitive=true, bool wholeWord=false) { selectFirstOccurrenceOf(text, caseSensitive, wholeWord); }
@@ -356,9 +450,9 @@ public:
 	inline void ReplaceTextInAllCursors(const std::string_view& text) { if (!config.readOnly) replaceTextInAllCursors(text); }
 
 	// the built-in find/replace window can be disabled (see SetFindReplaceEnabled) when the application provides its own search
-	// the editor then ignores Ctrl+F, Ctrl+Shift+F and Ctrl+G, so they reach the application's windows
-	inline void OpenFindReplaceWindow() { if (config.findReplaceEnabled) { openFindReplace(); } }
-	inline void CloseFindReplaceWindow() { if (config.findReplaceEnabled) { closeFindReplace(); } }
+	// the editor then ignores Ctrl-F, Ctrl-Shift-F and Ctrl-G, so they reach the application's windows
+	inline void OpenFindReplaceWindow() { openFindReplace(); }
+	inline void CloseFindReplaceWindow() { closeFindReplace(); }
 	inline bool HasFindString() const { return findText.size(); }
 	inline void FindNext() { findNext(); }
 	inline void FindAll() { findAll(); }
@@ -385,7 +479,7 @@ public:
 	// if a glyph with a squiggle is deleted, undo doesn't restore it
 	// a squiggle is drawn as a wavy underline or as a background behind the text (e.g. to highlight search results)
 	// tooltips must be UTF-8 encoded
-	enum class SquiggleStyle {
+	enum class SquiggleStyle : char {
 		wave,
 		background
 	};
@@ -400,43 +494,29 @@ public:
 	// the delay parameter specifies a time in miliseconds that the editor will wait for before calling
 	// which helps in case you don't need to track every keystroke
 	inline void SetChangeCallback(std::function<void()> callback, int delay=0) {
-		delayedChangeCallback = callback;
+		delayedChangeCallback = std::move(callback);
 		delayedChangeDelay = std::chrono::milliseconds(delay);
 	}
 
 	inline void ClearChangeCallback() { SetChangeCallback(nullptr); }
 	inline bool HasChangeCallback() const { return delayedChangeCallback != nullptr; }
 
-	// detailed change report passed to callback below
-	// this callback is different from the one above as it reports every change (not just a summary) and is very detailed
-	// the insert flag states whether the change was an insert (true) or a delete (false)
-	// in case of an overwrite, there will be two actions (first a delete and then an insert)
-	// the start parameters refer to the insert point or the start of the delete
-	// the end parameters refer to the end of the inserted text or the end of the deleted text
-	// the text parameter contains the inserted or deleted text (UTF-8 encoded)
-	// line and index values are zero-based
-	struct Change {
-		bool insert;
-		DocPos start;
-		DocPos end;
-		std::string text;
-	};
-
 	// specify a transaction callback (live document changes in great detail)
+	// this callback is different from the one above as it reports every change (not just a summary) and is very detailed
 	// it provides a list of changes made to the document in a single transaction (in the right order)
 	// be carefull with this callback as it gets very verbose (called on every keystroke, delete, cut, paste, undo and redo)
-	inline void SetTransactionCallback(std::function<void(const std::vector<Change>&)> callback) { transactions.setCallback(callback); }
+	inline void SetTransactionCallback(std::function<void(const Changes&)> callback) { transactions.setCallback(std::move(callback)); }
 	inline void ClearTransactionCallback() { SetTransactionCallback(nullptr); }
 	inline bool HasTransactionCallback() const { return transactions.hasCallback(); }
 
 	// line-based callbacks (line numbers are zero-based)
 	// insertor callback is called for each line inserted and the result is used as the new line specific user data
 	// deletor callback is called for each line deleted (line specific user data is passed to callback)
-	inline void SetInsertor(std::function<void*(size_t line)> callback) { document.setInsertor(callback); }
+	inline void SetInsertor(std::function<void*(size_t line)> callback) { document.setInsertor(std::move(callback)); }
 	inline void ClearInsertor() { SetInsertor(nullptr); }
 	inline bool HasInsertor() const { return document.hasInsertor(); }
 
-	inline void SetDeletor(std::function<void(size_t line, void* data)> callback) { document.setDeletor(callback); }
+	inline void SetDeletor(std::function<void(size_t line, void* data)> callback) { document.setDeletor(std::move(callback)); }
 	inline void ClearDeletor() { SetDeletor(nullptr); }
 	inline bool HasDeletor() const { return document.hasDeletor(); }
 
@@ -449,7 +529,7 @@ public:
 	// the deletor callback (if specified) is called when a line is deleted (see above)
 	inline void SetUserData(size_t line, void* data) { document.setUserData(normalizeLine(line), data); }
 	inline void* GetUserData(size_t line) const { return document.getUserData(normalizeLine(line)); }
-	inline void IterateUserData(std::function<void(size_t line, void* data)> callback) const { document.iterateUserData(callback); }
+	inline void IterateUserData(std::function<void(size_t line, void* data)> callback) const { document.iterateUserData(std::move(callback)); }
 
 	// line-based decoration
 	struct Decorator {
@@ -463,7 +543,7 @@ public:
 	// setup a line decorator (width is number of glyphs)
 	inline void SetLineDecorator(size_t width, std::function<void(Decorator& decorator)> callback) {
 		decoratorWidth = width;
-		decoratorCallback = callback;
+		decoratorCallback = std::move(callback);
 	}
 
 	inline void ClearLineDecorator() { SetLineDecorator(0, nullptr); }
@@ -493,7 +573,7 @@ public:
 		size_t cursorIndex;
 	};
 
-	inline void SetCustomCaretRenderer(std::function<void(const CustomCaret& data)> callback) { customCaretCallback = callback; }
+	inline void SetCustomCaretRenderer(std::function<void(const CustomCaret& data)> callback) { customCaretCallback = std::move(callback); }
 	inline void ClearCustomCaretRenderer() { customCaretCallback = nullptr; }
 	inline bool HasCustomCaretRenderer() const { return customCaretCallback != nullptr; }
 
@@ -524,7 +604,7 @@ public:
 		ImU32 color;
 	};
 
-	inline void SetCustomLineNumberRenderer(std::function<void(const CustomLineNumber& data)> callback) { customLineNumberCallback = callback; }
+	inline void SetCustomLineNumberRenderer(std::function<void(const CustomLineNumber& data)> callback) { customLineNumberCallback = std::move(callback); }
 	inline void ClearCustomLineNumberRenderer() { customLineNumberCallback = nullptr; }
 	inline bool HasCustomLineNumberRenderer() const { return customLineNumberCallback != nullptr; }
 
@@ -538,15 +618,15 @@ public:
 		void* userData;
 	};
 
-	inline void SetLineNumberContextMenuCallback(std::function<void(PopupData& data)> callback) { lineNumberContextMenuCallback = callback; }
+	inline void SetLineNumberContextMenuCallback(std::function<void(PopupData& data)> callback) { lineNumberContextMenuCallback = std::move(callback); }
 	inline void ClearLineNumberContextMenuCallback() { SetLineNumberContextMenuCallback(nullptr); }
 	inline bool HasLineNumberContextMenuCallback() const { return lineNumberContextMenuCallback != nullptr; }
 
-	inline void SetTextContextMenuCallback(std::function<void(PopupData& data)> callback) { textContextMenuCallback = callback; }
+	inline void SetTextContextMenuCallback(std::function<void(PopupData& data)> callback) { textContextMenuCallback = std::move(callback); }
 	inline void ClearTextContextMenuCallback() { SetTextContextMenuCallback(nullptr); }
 	inline bool HasTextContextMenuCallback() const { return textContextMenuCallback != nullptr; }
 
-	inline void SetTextHoverCallback(std::function<void(PopupData& data)> callback) { textHoverCallback = callback; }
+	inline void SetTextHoverCallback(std::function<void(PopupData& data)> callback) { textHoverCallback = std::move(callback); }
 	inline void ClearTextHoverCallback() { SetTextHoverCallback(nullptr); }
 	inline bool HasTextHoverCallback() const { return textHoverCallback != nullptr; }
 
@@ -608,15 +688,117 @@ public:
 	inline void MoveUpLines() { if (!config.readOnly) moveUpLines(); }
 	inline void MoveDownLines() { if (!config.readOnly) moveDownLines(); }
 	inline void ToggleComments() { if (!config.readOnly && config.language) toggleComments(); }
-	inline void FilterSelections(std::function<std::string(std::string_view)> filter) { if (!config.readOnly) filterSelections(filter); }
+	inline void FilterSelections(std::function<std::string(std::string_view)> filter) { if (!config.readOnly) filterSelections(std::move(filter)); }
 	inline void SelectionToLowerCase() { if (!config.readOnly) selectionToLowerCase(); }
 	inline void SelectionToUpperCase() { if (!config.readOnly) selectionToUpperCase(); }
 
 	// useful functions to work on entire text
 	inline void StripTrailingWhitespaces() { if (!config.readOnly) stripTrailingWhitespaces(); }
-	inline void FilterLines(std::function<std::string(std::string_view)> filter) { if (!config.readOnly) filterLines(filter); }
+	inline void FilterLines(std::function<std::string(std::string_view)> filter) { if (!config.readOnly) filterLines(std::move(filter)); }
 	inline void TabsToSpaces() { if (!config.readOnly) tabsToSpaces(); }
 	inline void SpacesToTabs() { if (!config.readOnly) spacesToTabs(); }
+
+	// key mapping support
+	enum class Function : char {
+		moveUp,
+		moveUpAndSelect,
+		moveDown,
+		moveDownAndSelect,
+		shrinkSelections,
+		growSelections,
+		moveLeft,
+		moveLeftAndSelect,
+		moveLeftFast,
+		moveLeftFastAndSelect,
+		moveRight,
+		moveRightAndSelect,
+		moveRightFast,
+		moveRightFastAndSelect,
+		movePageUp,
+		movePageUpAndSelect,
+		movePageDown,
+		movePageDownAndSelect,
+		moveToTop,
+		moveToTopAndSelect,
+		moveToBottom,
+		moveToBottomAndSelect,
+		moveToStartOfLine,
+		moveToStartOfLineAndSelect,
+		moveToEndOfLine,
+		moveToEndOfLineAndSelect,
+		selectAll,
+		addNextOccurrence,
+		addNextWholeWordOccurrence,
+		selectAllOccurrence,
+		selectAllWholeWordOccurrence,
+		cut,
+		copy,
+		paste,
+		undo,
+		redo,
+		handleDelete,
+		handleDeleteWholeWord,
+		handleBackspace,
+		handleBackspaceWholeWord,
+		triggerAutoComplete,
+		removeSelectedLines,
+		deindentLines,
+		indentLines,
+		moveUpLines,
+		moveDownLines,
+		toggleComments,
+		openFindReplace,
+		findAll,
+		findNext,
+		toggleInsertMode,
+		handleEnter,
+		insertLineBelow,
+		insertLineAbove,
+		handleTab,
+		handleEscape,
+		navigateBack,
+		navigateForward,
+		goToDefinition,
+		custom
+	};
+
+	struct KeyMapping {
+		// constructors
+		KeyMapping() = default;
+		KeyMapping(ImGuiKeyChord keychord, ImGuiInputFlags flags, Function function) : keychord(keychord), flags(flags), function(function) {}
+
+		// properties
+		ImGuiKeyChord keychord;
+		ImGuiInputFlags flags;
+		Function function;
+	};
+
+	class KeyMappings : public std::vector<KeyMapping> {
+	public:
+		// set default key mappings
+		void setDefaults();
+
+		// manage key mappings
+		void insertMapping(ImGuiKeyChord keychord, bool repeat, Function function);
+		void deleteMapping(ImGuiKeyChord keychord);
+
+	private:
+		// keychord index
+		std::unordered_set<ImGuiKeyChord> keychords;
+	};
+
+	// access key mappings
+	//
+	// note for emscripten/wasm/WebGPU users:
+	// if you instantiate a TextEditor BEFORE Dear ImGui is initialized,
+	// you will get compile time shortcut definitions for some (non) MacOS specific modifier keys
+	//
+	// to rectify this, call editor.ResetKeyMappings() after you initialize Dear ImGui
+	// to get runtime shortcut definitions based on the current browser
+	inline void SetKeyMappings(const KeyMappings& mapping) { keyMappings = mapping; }
+	inline void ResetKeyMappings() { keyMappings.setDefaults(); }
+	inline const KeyMappings& GetKeyMappings() const { return keyMappings; }
+	inline void SetCustomFunctionCallback(std::function<void(ImGuiKeyChord)> callback) { customFunctionCallback = std::move(callback); }
 
 	// color palette support
 	enum class Color : char {
@@ -628,7 +810,7 @@ public:
 		punctuation,
 		preprocessor,
 		identifier,
-		knownIdentifier,
+		qualifiedSeparator,
 		comment,
 		background,
 		cursor,
@@ -644,6 +826,7 @@ public:
 		currentLineNumber,
 		currentLineHighlight,
 		currentLineHighlightBorder,
+		section,
 		customColor1,
 		customColor2,
 		customColor3,
@@ -671,6 +854,9 @@ public:
 	// the color a glyph was given (by the language and the bracket matching)
 	inline Color GetGlyphColor(DocPos pos) const { return document.getColor(normalizePos(pos)); }
 
+	inline std::vector<Color> GetLineColors(size_t line) const { return line < document.size() ? document.getLineColors(line) : std::vector<Color>(); }
+	inline Color GetColor(DocPos pos) const { return document.getColor(normalizePos(pos)); }
+
 	// line break options
 	enum class BreakOption : char {
 		mustBreak,
@@ -692,6 +878,9 @@ public:
 		// color for this glyph if a language is specified
 		// maintained by the Colorizer and the Bracketeer overlays
 		Color color = Color::text;
+
+		// maintained by CodeBlocks overlay
+		uint8_t blockMarker = 0;
 
 		// maintained by the TypeSetter overlay
 		BreakOption breakOption = BreakOption::undefined;
@@ -765,19 +954,25 @@ public:
 		// name of the language
 		std::string name;
 
+		// file extensions associated with language
+		std::vector<std::string> extensions;
+
 		// flag to describe if keywords and identifiers are case sensitive (which is the default)
 		bool caseSensitive = true;
 
-		// the character that starts a preprocessor directive (can be 0 if language doesn't have this feature)
+		// flag to mark that language has section markers
+		bool sections = false;
+
+		// the codepoint that starts a preprocessor directive (can be 0 if language doesn't have this feature)
 		ImWchar preprocess = 0;
 
-		// a character sequence that start a single line comment (can be blank if language doesn't have this feature)
+		// a codepoint sequence that starts a single line comment (can be empty if language doesn't have this feature)
 		std::string singleLineComment;
 
-		// an alternate single line comment character sequence (can be blank if language doesn't have this feature)
+		// an alternate single line comment codepoint sequence (can be empty if language doesn't have this feature)
 		std::string singleLineCommentAlt;
 
-		// the start and end character sequence for multiline comments (can be blank language doesn't have this feature)
+		// the start and end codepoint sequence for multiline comments (can be empty language doesn't have this feature)
 		std::string commentStart;
 		std::string commentEnd;
 
@@ -785,8 +980,8 @@ public:
 		bool nestedComments = false;
 
 		// functions to help tokenize multilevel, multiline comments (can be nullptr if language doesn't have this feature)
-		// start and end refer to the characters being tokenized
-		// functions should return an iterator to the character after the detected token and set level
+		// start and end refer to the codepoints being tokenized
+		// functions should return an iterator to the codepoint after the detected token and set level
 		// returning start means no token was found
 		std::function<Iterator(Iterator start, Iterator end, size_t& level)> commentLevelStart;
 		std::function<Iterator(Iterator start, Iterator end, size_t& level)> commentLevelEnd;
@@ -795,26 +990,29 @@ public:
 		bool hasSingleQuotedStrings = false;
 		bool hasDoubleQuotedStrings = false;
 
-		// other character sequences that start and end strings (can be blank if language doesn't have this feature)
+		// other codepoint sequences that start and end strings (can be blank if language doesn't have this feature)
 		std::string otherStringStart;
 		std::string otherStringEnd;
 
-		// alternate character sequences that start and end strings (can be blank if language doesn't have this feature)
+		// alternate codepoint sequences that start and end strings (can be blank if language doesn't have this feature)
 		std::string otherStringAltStart;
 		std::string otherStringAltEnd;
 
-		// character inside string used to escape the next character (can be 0 if language doesn't have this feature)
+		// codepoint inside string used to escape the next codepoint (can be 0 if language doesn't have this feature)
 		ImWchar stringEscape = 0;
 
 		// functions to help tokenize multilevel, multiline strings (can be nullptr if language doesn't have this feature)
-		// start and end refer to the characters being tokenized
-		// functions should return an iterator to the character after the detected token and set level
+		// start and end refer to the codepoints being tokenized
+		// functions should return an iterator to the codepoints after the detected token and set level
 		// returning start means no token was found
 		std::function<Iterator(Iterator start, Iterator end, size_t& level)> stringLevelStart;
 		std::function<Iterator(Iterator start, Iterator end, size_t& level)> stringLevelEnd;
 
 		// does the language use indentation for blocks (e.g Python)
 		bool indentationForBlocks = false;
+
+		// keyword pairs that mark start and end of a block (for languages that don't use brackets or indentation)
+		std::vector<std::pair<std::string, std::string>> keywordBlocks;
 
 		// set of keywords, declarations, identifiers used in the language (can be blank if language doesn't have these features)
 		// if language is not case sensitive, all entries should be in lower case
@@ -823,31 +1021,65 @@ public:
 		// 1. these categories refer to different colors in the color palette
 		// 2. keywords are typically used to highlight control/reserved words in a language (palette color keyword)
 		// 3. declarations are used in strongly typed languages to highlight builtin types or the keywords to create a type (palette color declaration)
-		// 4. identifiers are used to color the language predefined variables  (palette color knownIdentifier) differently from the user variables (palette color identifier)
+		// 4. identifiers are used to color variables (palette color identifier)
 		std::unordered_set<std::string> keywords;
 		std::unordered_set<std::string> declarations;
 		std::unordered_set<std::string> identifiers;
 
-		// function to determine if specified character in considered punctuation
+		// function to determine if a specified codepoint is part of a word
+		// this is not used coloring but for editor actions like select word on double click
+		// if this is not specified, the default rule applies: a word is a sequence of letter, numbers and undescores
+		std::function<bool(ImWchar)> isWord;
+
+		// function to determine if a specified codepoint is considered punctuation
 		std::function<bool(ImWchar)> isPunctuation;
 
 		// functions to tokenize identifiers and numbers (can be nullptr if language doesn't have this feature)
-		// start and end refer to the characters being tokenized
-		// functions should return an iterator to the character after the detected token
+		// start and end refer to the codepoints being tokenized
+		// functions should return an iterator to the codepoint after the detected token
 		// returning start means no token was found
+		// note: qualified separators generate fully qualified names (e.g. operators like  namespace(::), member(.) and pointer(->) in C++)
 		std::function<Iterator(Iterator start, Iterator end)> getIdentifier;
 		std::function<Iterator(Iterator start, Iterator end)> getNumber;
+		std::function<Iterator(Iterator start, Iterator end)> getQualifiedSeparator;
 
 		// function to implement custom tokenizer (can be nullptr if language doesn't have this feature)
-		// if a token is found, function should return an iterator to the character after the token and set the color
+		// if a token is found, function should return an iterator to the codepoint after the token and set the color
 		std::function<Iterator(Iterator start, Iterator end, Color& color)> customTokenizer;
+
+		// don't touch the following properties (they are for internal optimizations only)
+		std::unordered_map<std::string, uint8_t> preprocessorMarker2Index;
+		std::unordered_map<uint8_t, std::string> preprocessorIndex2Marker;
+		std::unordered_map<uint8_t, std::unordered_set<uint8_t>> preprocessorStart2End;
+
+		std::unordered_map<std::string, uint8_t> codeblockMarker2Id;
+		std::unordered_map<uint8_t, std::unordered_set<uint8_t>> codeblockStart2End;
+
+		// DEPRECATED in release 1.93.1:
+		//
+		// static const Language* C();
+		// static const Language* Cpp();
+		// static const Language* Cs();
+		// static const Language* AngelScript();
+		// static const Language* Lua();
+		// static const Language* Python();
+		// static const Language* Julia();
+		// static const Language* Glsl();
+		// static const Language* Hlsl();
+		// static const Language* Json();
+		// static const Language* Markdown();
+		// static const Language* Sql();
+		//
+		// use the new language registry instead: TextEditor::LookupLanguage("Language Name");
+		// available default languages: AngelScript, C, C++, C#, G-code, GLSL, HLSL, JavaScript, JSON, Julia, Lua, Markdown, Python, Shell, SQL, WGSL
+		// integrators can adjust this list by editing the TextEditorLanguages.h file
 	};
 
 	void SetLanguage(const Language* language);
 	inline const Language* GetLanguage() const { return config.language; };
 	inline bool HasLanguage() const { return config.language != nullptr; }
 	inline std::string GetLanguageName() const { return config.language == nullptr ? "None" : config.language->name; }
-	inline void SetLanguageChangeCallback(std::function<void()> callback) { languageChangeCallback = callback; }
+	inline void SetLanguageChangedCallback(std::function<void()> callback) { languageChangedCallback = std::move(callback); }
 
 	// recolor the whole document on the next render: for a language whose custom tokenizer
 	// reads facts outside the line (names declared elsewhere, an external schema) that changed
@@ -895,7 +1127,7 @@ public:
 	// access language registry
 
 	// add a language definition to the registry
-	static void RegisterLanguage(const std::string name, std::function<const Language*()> creator, const std::vector<std::string> extensions);
+	static void RegisterLanguage(const std::string& name, std::function<Language*()> creator, const std::vector<std::string> extensions);
 
 	// return the named language definition or nullptr if name is unknown
 	static const Language* LookupLanguage(const std::string& name);
@@ -906,8 +1138,13 @@ public:
 	// get sorted list of registered language names
 	static const std::vector<std::string> GetRegisteredLanguages();
 
-	// iterate through identifiers detected by the colorizer (based on current language)
-	inline void IterateIdentifiers(std::function<void(const std::string& identifier)> callback) const { document.iterateIdentifiers(callback); }
+	// iterate through identifiers identified by the colorizer (based on current language)
+	// this call is deprecated and will be removed in version 1.92.3
+	// please use IterateTokens(callback, TextEditor::Color::identifier) instead
+	inline void IterateIdentifiers(std::function<void(const std::string& identifier)> callback) const { document.iterateTokens(std::move(callback), Color::identifier); }
+
+	// iterate through specified tokens identified by the colorizer (based on current language)
+	inline void IterateTokens(std::function<void(const std::string& identifier)> callback, Color color) const { document.iterateTokens(std::move(callback), color); }
 
 	// autocomplete state (acts as API between editor and outer application)
 	struct AutoCompleteState {
@@ -957,23 +1194,15 @@ public:
 		// specifies whether the specified shortcut triggers autocomplete
 		bool triggerOnShortcut = true;
 
-		// specifies whether typing (or shortcut) in comments or strings triggers autocomplete
+		// specifies whether typing (or using a shortcut) in comments or strings triggers autocomplete
 		bool triggerInComments = false;
 		bool triggerInStrings = false;
 
-		// characters (UTF-8) that trigger autocomplete when typed in addition to word characters (e.g. "\\" or ".")
-		std::string triggerCharacters;
+		// codepoints (UTF-8) that trigger autocomplete when typed in addition to shortcuts (e.g. "\\" or ".")
+		std::string triggerCodePoints;
 
-		// characters (UTF-8) that are part of a search term in addition to word characters (e.g. "\\^:" for LaTeX-like completions)
-		std::string wordCharacters;
-
-		// manual trigger key sequence (default is Ctrl+space on all platforms, even MacOS)
-		// remember Dear ImGui reverses Ctrl and Command on MacOS
-		#if __APPLE__
-			ImGuiKeyChord triggerShortcut = ImGuiMod_Super | ImGuiKey_Space;
-		#else
-			ImGuiKeyChord triggerShortcut = ImGuiMod_Ctrl | ImGuiKey_Space;
-		#endif
+		// codepoints (UTF-8) that are part of a search term in addition to word codepoints (e.g. "\\^:" for LaTeX-like completions)
+		std::string extraWordCodePoints;
 
 		// see if single suggestions are automatically inserted
 		// this only works when triggered manually
@@ -1013,7 +1242,7 @@ public:
 	struct CodePoint {
 		static std::string_view::const_iterator skipBOM(std::string_view::const_iterator i, std::string_view::const_iterator end);
 		static std::string_view::const_iterator read(std::string_view::const_iterator i, std::string_view::const_iterator end, ImWchar* codepoint);
-		static size_t write(char* i, ImWchar codepoint); // must point to buffer of 4 characters (returns number of characters written)
+		static size_t write(char* i, ImWchar codepoint); // must point to buffer of 4 bytes (returns number of bytes written)
 		static bool isLetter(ImWchar codepoint);
 		static bool isNumber(ImWchar codepoint);
 		static bool isWord(ImWchar codepoint);
@@ -1163,8 +1392,10 @@ public:
 protected:
 	//
 	// below is the private API
-	// private members (functions and variables) start with a lowercase character
-	// private type names start with a uppercase character
+	// private members (functions and variables) start with a lowercase letters
+	// private type names start with a uppercase letters
+	//
+	// although items below are called "private", they are actually define "protected" so derived classes have access
 	//
 
 	// everybody needs a friend
@@ -1189,13 +1420,13 @@ protected:
 		bool showScrollbarMiniMap = true;
 		bool showCurrentLineHighlight = true;
 		bool showMatchingBrackets = true;
+		bool showCodeBlockLines = true;
 		bool completePairedGlyphs = true;
 		bool lineFolding = false;
 		bool overwrite = false;
 		bool panMode = true;
 		bool showPanScrollIndicator = true;
 		bool smoothScrolling = false;
-		bool findReplaceEnabled = true;
 		size_t leftMargin = 1; // margins are expressed in number of glyphs
 		size_t decorationMargin = 1;
 		size_t textMargin = 2;
@@ -1315,21 +1546,21 @@ protected:
 			const auto end = sv.end();
 
 			while (i < end) {
-				ImWchar character;
-				i = CodePoint::read(i, end, &character);
+				ImWchar codepoint;
+				i = CodePoint::read(i, end, &codepoint);
 
-				if (character == '\n') {
+				if (codepoint == '\n') {
 					appendLine();
 
-				} else if (config.insertSpacesOnTabs && character == '\t') {
+				} else if (config.insertSpacesOnTabs && codepoint == '\t') {
 					const auto spaces = getSpacesToTab(config, back(), back().size());
 
 					for (size_t s = 0; s < spaces; s++) {
 						back().emplace_back(Glyph(' ', Color::text));
 					}
 
-				} else if (character != '\r') {
-					back().emplace_back(Glyph(character, Color::text));
+				} else if (codepoint != '\r') {
+					back().emplace_back(Glyph(codepoint, Color::text));
 				}
 			}
 
@@ -1353,18 +1584,18 @@ protected:
 					const auto end = sv.end();
 
 					while (i < end) {
-						ImWchar character;
-						i = CodePoint::read(i, end, &character);
+						ImWchar codepoint;
+						i = CodePoint::read(i, end, &codepoint);
 
-						if (config.insertSpacesOnTabs && character == '\t') {
+						if (config.insertSpacesOnTabs && codepoint == '\t') {
 							const auto spaces = getSpacesToTab(config, back(), back().size());
 
 							for (size_t s = 0; s < spaces; s++) {
 								back().emplace_back(Glyph(' ', Color::text));
 							}
 
-						} else if (character != '\r') {
-							back().emplace_back(Glyph(character, Color::text));
+						} else if (codepoint != '\r') {
+							back().emplace_back(Glyph(codepoint, Color::text));
 						}
 					}
 				}
@@ -1386,20 +1617,20 @@ protected:
 
 			// process all glyphs
 			for (auto i = text.begin(); i < text.end(); i++) {
-				const auto character = static_cast<ImWchar>(*i);
+				const auto codepoint = static_cast<ImWchar>(*i);
 
-				if (character == '\n') {
+				if (codepoint == '\n') {
 					appendLine();
 
-				} else if (config.insertSpacesOnTabs && character == '\t') {
+				} else if (config.insertSpacesOnTabs && codepoint == '\t') {
 					const auto spaces = getSpacesToTab(config, back(), back().size());
 
 					for (size_t s = 0; s < spaces; s++) {
 						back().emplace_back(Glyph(' ', Color::text));
 					}
 
-				} else if (character != '\r') {
-					back().emplace_back(Glyph(character, Color::text));
+				} else if (codepoint != '\r') {
+					back().emplace_back(Glyph(codepoint, Color::text));
 				}
 			}
 
@@ -1420,17 +1651,17 @@ protected:
 
 					// process all glyphs
 					for (auto i = line.begin(); i < line.end(); i++) {
-						const auto character = static_cast<ImWchar>(*i);
+						const auto codepoint = static_cast<ImWchar>(*i);
 
-						if (config.insertSpacesOnTabs && character == '\t') {
+						if (config.insertSpacesOnTabs && codepoint == '\t') {
 							const auto spaces = getSpacesToTab(config, back(), back().size());
 
 							for (size_t s = 0; s < spaces; s++) {
 								back().emplace_back(Glyph(' ', Color::text));
 							}
 
-						} else if (character != '\r') {
-							back().emplace_back(Glyph(character, Color::text));
+						} else if (codepoint != '\r') {
+							back().emplace_back(Glyph(codepoint, Color::text));
 						}
 					}
 				}
@@ -1490,7 +1721,8 @@ protected:
 
 		// get part of document text (returned strings are UTF-8 encoded)
 		std::string getSectionText(DocPos start, DocPos end) const;
-		inline std::string getLineText(size_t line) const { return getSectionText(DocPos(line, 0), DocPos(line, at(line).size())); }
+		inline std::string getSectionText(DocSelection selection) const { return getSectionText(selection.start, selection.end); }
+		inline std::string getLineText(size_t line) const { return getSectionText(DocPos(line, 0), DocPos(line, getLineSize(line))); }
 		std::vector<ImWchar> getLineCodePoints(size_t line) const;
 		ImWchar getCodePoint(DocPos location) const;
 
@@ -1498,24 +1730,26 @@ protected:
 		void iterateGlyphs(DocPos start, DocPos end, std::function<void(Glyph& glyph)> callback);
 
 		// get line or color state
+		inline size_t getLineSize(size_t line) const { return at(line).size(); }
 		inline LineState getLineState(size_t line) const { return at(line).state; }
+		std::vector<Color> getLineColors(size_t line) const;
 		Color getColor(DocPos location) const;
 
 		// see if document is empty
 		inline bool isEmpty() const { return size() == 1 && at(0).size() == 0; }
 
 		// coordinate operations in context of document
-		DocPos getLeft(DocPos from, bool wordMode=false) const;
-		DocPos getRight(DocPos from, bool wordMode=false) const;
-		DocPos getTop() const;
-		DocPos getBottom() const;
-		DocPos getStartOfLine(DocPos from) const;
-		DocPos getEndOfLine(DocPos from) const;
+		DocPos getLeft(DocPos from, bool fast=false) const;
+		DocPos getRight(DocPos from, bool fast=false) const;
+		inline DocPos getTop() const { return DocPos(0, 0); }
+		inline DocPos getBottom() const { return DocPos(size() - 1, getLineSize(size() - 1)); }
+		inline DocPos getStartOfLine(DocPos from) const { return DocPos(from.line, 0); }
+		inline DocPos getEndOfLine(DocPos from) const { return DocPos(from.line, getLineSize(from.line)); }
 		inline DocPos getNextLine(DocPos from) const { return getRight(getEndOfLine(from)); }
 
 		// search in document
-		DocPos findWordStart(DocPos from, bool wordOnly=false) const;
-		DocPos findWordEnd(DocPos from, bool wordOnly=false) const;
+		DocPos findWordStart(DocPos from) const;
+		DocPos findWordEnd(DocPos from) const;
 		bool findText(DocPos from, const std::string_view& text, bool caseSensitive, bool wholeWord, DocPos& start, DocPos& end) const;
 
 		// see if document was updated this frame
@@ -1535,11 +1769,14 @@ protected:
 		inline size_t getFirstChangedLine() const { return firstChangedLine; }
 		inline size_t getLastChangedLine() const { return lastChangedLine; }
 
+		// set word codepoint validator callback
+		inline void setWordCodePointValidator(std::function<bool(ImWchar codepoint)> callback) { wordCodePointValidator = std::move(callback); }
+
 		// line-based callbacks
-		inline void setInsertor(std::function<void*(size_t line)> callback) { insertor = callback; }
+		inline void setInsertor(std::function<void*(size_t line)> callback) { insertor = std::move(callback); }
 		inline bool hasInsertor() const { return insertor != nullptr; }
 
-		inline void setDeletor(std::function<void(size_t line, void* data)> callback) { deletor = callback; }
+		inline void setDeletor(std::function<void(size_t line, void* data)> callback) { deletor = std::move(callback); }
 		inline bool hasDeletor() const { return deletor != nullptr; }
 
 		// access line user data
@@ -1547,26 +1784,27 @@ protected:
 		void* getUserData(size_t line) const;
 		void iterateUserData(std::function<void(size_t line, void* data)> callback) const;
 
-		// iterate through document to find identifiers
-		void iterateIdentifiers(std::function<void(const std::string& identifier)> callback) const;
+		// iterate through document to find specified tokens
+		void iterateTokens(std::function<void(const std::string& identifier)> callback, Color color) const;
 
 		// utility functions
-		bool isWordStart(DocPos pos, bool wordOnly=false) const;
-		bool isWordEnd(DocPos pos, bool wordOnly=false) const;
-		bool isWholeWord(DocPos start, DocPos end, bool wordOnly=false) const;
-		DocSelection getWholeWord(DocPos pos, bool wordOnly=false) const;
+		bool isWord(ImWchar codepoint) const;
+		bool isWordStart(DocPos pos) const;
+		bool isWordEnd(DocPos pos) const;
+		bool isWholeWord(DocPos start, DocPos end) const;
+		DocSelection getWholeWord(DocPos pos) const;
+		DocSelection getGlyphRangeByCategory(DocPos pos) const;
+		std::string getTextByLanguageToken(DocPos pos, Color color) const;
+		std::string getQualifiedIdentifier(DocPos pos) const;
 		inline bool isStartOfLine(DocPos from) const { return from.index == 0; }
 		inline bool isEndOfLine(DocPos from) const { return from.index == at(from.line).size(); }
 		inline bool isLastLine(size_t line) const { return line == size() - 1; }
-		DocPos findPreviousNonWhiteSpace(DocPos from, bool includeEndOfLine=true) const;
-		DocPos findNextNonWhiteSpace(DocPos from, bool includeEndOfLine=true) const;
+		DocPos findPreviousNonWhiteSpace(DocPos from) const;
+		DocPos findNextNonWhiteSpace(DocPos from) const;
+		DocPos findEndOfToken(DocPos from, Color color) const;
+		inline bool isValidPos(DocPos pos) const { return pos.line < size() && pos.index <= at(pos.line).size(); }
 		DocPos normalizePos(DocPos pos) const;
 		inline size_t normalizeLine(size_t line) const { return line >= size() ? size() - 1 : line; }
-
-		std::string getContext(DocPos pos, std::function<bool(ImWchar)> isContext) const;
-
-		DocPos getLeftBeforeHiddenLines(DocPos pos) const;
-		DocPos getRightAfterHiddenLines(DocPos pos) const;
 
 	private:
 		bool updated = false;
@@ -1579,6 +1817,7 @@ protected:
 			lastChangedLine = std::max(lastChangedLine, line);
 		}
 
+		std::function<bool(ImWchar)> wordCodePointValidator;
 		std::function<void*(size_t)> insertor;
 		std::function<void(size_t, void*)> deletor;
 
@@ -1637,10 +1876,6 @@ protected:
 		inline size_t getPreferredColumn() const { return preferredColumn; }
 
 	private:
-		// helper functions
-		static DocPos adjustCoordinateForInsert(DocPos position, DocPos insertStart, DocPos insertEnd);
-		static DocPos adjustCoordinateForDelete(DocPos position, DocPos deleteStart, DocPos deleteEnd);
-
 		// properties
 		DocPos start;
 		DocPos end;
@@ -1726,7 +1961,7 @@ protected:
 
 		// constructors
 		Action() = default;
-		Action(Type t, DocPos s, DocPos e, const std::string_view& txt) : type(t), start(s), end(e), text(txt) {}
+		Action(Type type, DocPos start, DocPos end, const std::string_view& text) : type(type), start(start), end(end), text(text) {}
 
 		// properties
 		Type type;
@@ -1767,7 +2002,7 @@ protected:
 		static inline std::shared_ptr<Transaction> create() { return std::make_shared<Transaction>(); }
 
 		// add a transaction to the list and make it undoable
-		void add(std::shared_ptr<Transaction> transaction);
+		void add(const std::shared_ptr<Transaction>& transaction);
 
 		// fold a transaction into the last one when that one is mergeable and nothing was undone
 		// after it (false: nothing done)
@@ -1785,14 +2020,22 @@ protected:
 		inline bool canRedo() const { return undoIndex < size(); }
 		inline size_t getVersion() const { return version; }
 
+		void startAggregation(const Cursors& cursors);
+		void endAggregation();
+		void cancelAggregation();
+		inline bool isAggregating() const { return aggregating; }
+
 		// set transaction callback
-		inline void setCallback(std::function<void(const std::vector<Change>&)> cb) { callback = cb; }
+		inline void setCallback(std::function<void(const Changes&)> cb) { callback = std::move(cb); }
 		inline bool hasCallback() const { return callback != nullptr; }
 
 	private:
 		size_t undoIndex = 0;
 		size_t version = 0;
-		std::function<void(std::vector<Change>&)> callback;
+		bool aggregating = false;
+		size_t aggregationIndex;
+		Cursors aggregationBefore;
+		std::function<void(Changes&)> callback;
 	} transactions;
 
 	// overlay to colorizer text (based on language tokenizing)
@@ -1820,7 +2063,10 @@ protected:
 
 		// set color for specified range of glyphs
 		static inline void setColor(Line::iterator start, Line::iterator end, Color color) {
-			while (start < end) (start++)->color = color;
+			while (start < end) {
+				start->blockMarker = 0;
+				(start++)->color = color;
+			}
 		}
 
 		// current state
@@ -1829,17 +2075,15 @@ protected:
 
 	// overlay to manage details about bracketed text
 	struct BracketPair {
-		BracketPair(ImWchar startChar, DocPos start, ImWchar endChar, DocPos end, size_t level, bool visible) :
-			startChar(startChar), start(start), endChar(endChar), end(end), level(level), visible(visible) {}
-
-		BracketPair(DocPos start, DocPos end) : startChar(0), start(start), endChar(0), end(end), level(0), visible(false) {}
+		BracketPair(ImWchar startChar, DocPos start, ImWchar endChar, DocPos end, size_t level, size_t previousPair) :
+			startChar(startChar), start(start), endChar(endChar), end(end), level(level), previousPair(previousPair) {}
 
 		ImWchar startChar;
 		DocPos start;
 		ImWchar endChar;
 		DocPos end;
 		size_t level;
-		bool visible;
+		size_t previousPair;
 
 		inline bool isAfter(DocPos location) const { return start > location; }
 		inline bool isAround(DocPos location) const { return start < location && end >= location; }
@@ -1847,8 +2091,7 @@ protected:
 		inline bool operator ==(const BracketPair& rhs) const { return start == rhs.start && end == rhs.end; }
 	};
 
-	// overlay for matching brackets (visible and invisible)
-	// invisible brackets are for languages who's blocks are indent based (e.g. Python)
+	// overlay for matching brackets
 	class Bracketeer : public std::vector<BracketPair> {
 	public:
 		// update state (if required); `recolored` says every line was recolored (the pairs are then
@@ -1906,13 +2149,57 @@ protected:
 			return colors[level % 3];
 		}
 
+		// properties
 		bool showMatchingBrackets = false;
+		bool showCodeBlockLines = false;
+		bool lineFolding = true;
 		const Language* language = nullptr;
 		bool updated = false;
 		std::vector<size_t> spans;
 		size_t version = 0;
 		std::vector<std::vector<Token>> tokens;
 	} bracketeer;
+
+	// overlay for non-bracket code blocks
+	struct Block {
+		Block(uint8_t type, DocPos start, DocPos end, size_t level) : type(type), start(start), end(end), level(level) {}
+
+		uint8_t type; // zero is indentation block, other values are directive or keyword based blocks
+		DocPos start;
+		DocPos end;
+		size_t level;
+
+		inline bool isAfter(DocPos location) const { return start > location; }
+		inline bool isAround(DocPos location) const { return start < location && end >= location; }
+
+		inline bool operator ==(const Block& rhs) const { return type == rhs.type && start == rhs.start && end == rhs.end; }
+	};
+
+	struct CodeBlocks : public std::vector<Block> {
+		// update state (if required)
+		void update(const Config& config, const Document& document);
+
+		// find relevant blocks
+		const_iterator getEnclosingBlock(DocPos location) const;
+		const_iterator getEnclosingBlock(DocPos first, DocPos last) const;
+		const_iterator getInnerBlock(DocPos first, DocPos last) const;
+
+		// see if blocks were updated this frame
+		inline bool isUpdated() const { return updated; }
+		inline void resetUpdated() { updated = false; }
+
+	private:
+		// properties
+		bool showCodeBlockLines = false;
+		bool lineFolding = true;
+		const Language* language = nullptr;
+		bool updated = false;
+
+		// utility functions
+		void processIndentBasedBlocks(const Document& document);
+		void processKeywordBasedBlocks(const Document& document);
+		void processPreprocessorBlocks(const Document& document);
+	} codeBlocks;
 
 	// captured a single line fold opportunity
 	struct Fold {
@@ -1926,7 +2213,7 @@ protected:
 	class LineFold : public std::vector<Fold> {
 	public:
 		// update state (if required)
-		bool update(const Config& config, Document& document, const Bracketeer& bracketeer);
+		bool update(const Config& config, Document& document, const Bracketeer& bracketeer, const CodeBlocks& codeBlocks);
 
 		// (un)fold line
 		void foldAroundLine(Document& document, size_t line);
@@ -1946,8 +2233,18 @@ protected:
 	private:
 		// properties
 		bool lineFolding = false;
+		const Language* language = nullptr;
 		bool updated = false;
 		bool forceUpdate = true;
+
+		// utility functions
+		void processBrackets(const Document& document, const Bracketeer& bracketeer);
+		void processCodeBlocks(const Document& document, const CodeBlocks& codeBlocks);
+		void processComments(const Document& document);
+		void processSections(const Document& document);
+
+		DocPos findPrevious(const Document& document, DocPos from) const;
+		DocPos findNext(const Document& document, DocPos from) const;
 	} lineFold;
 
 	// break lines when word wrap is active
@@ -1983,8 +2280,10 @@ protected:
 		DocPos visPos2DocPos(const Document& document, VisPos pos) const;
 		void screenPos2DocPos(const Document& document, ImVec2 screenPos, DocPos& glyphPos, DocPos& cursorPos) const;
 
-		// normalize
+		// normalize and validate positions
+		size_t normalizeRow(size_t row) const;
 		VisPos normalizePos(VisPos pos) const;
+		inline bool isValidPos(VisPos pos) const { return pos.row < totalRows && pos.column < at(pos.row).columns; }
 
 		// see if position is over text
 		bool isVisPosOverGlyph(VisPos pos) const;
@@ -2085,12 +2384,12 @@ protected:
 	class AutoComplete {
 	public:
 		// set the autocomplete configuration
-		void setConfig(const AutoCompleteConfig* c);
+		void setConfig(const AutoCompleteConfig* config);
 
 		// request autocomplete mode based on triggers (and if allowed by current state)
 		// return value indicates whether autocomplete was initiated
-		bool startTyping(Cursors& cursors, ImWchar character);
-		bool startShortcut(Cursors& cursors);
+		bool startOnShortcut(Cursors& cursors);
+		bool startOnCodePoint(Cursors& cursors, ImWchar codepoint);
 
 		// cancel autocomplete mode (if required)
 		void cancel();
@@ -2102,11 +2401,11 @@ protected:
 		void setSuggestions(const std::vector<std::string>& suggestions, const std::vector<std::string>& labels);
 
 		// get information
+		inline bool isConfigured() const { return configured; }
 		inline bool isActive() const { return active; }
 		inline bool hasSuggestions() const { return state.suggestions.size() > 0 || state.suggestionsPromise; }
 		static bool isSpecialKeyPressed();
-		inline ImGuiKeyChord getTriggerShortcut() const { return configuration.triggerShortcut; }
-		bool isTriggerCharacter(ImWchar codepoint) const;
+		bool isTriggerCodePoint(ImWchar codepoint) const;
 		DocPos getReplacementStart() const;
 		DocPos getReplacementEnd(const Document& document) const;
 		inline std::string getReplacement() { return currentSelection < state.suggestions.size() ? state.suggestions[currentSelection] : ""; }
@@ -2137,9 +2436,9 @@ protected:
 		void start(Cursors& cursors);
 		void updateState(Document& document, const Language* language);
 		void refreshSuggestions();
-		bool isWordCharacter(ImWchar codepoint) const;
-		DocPos findWordStart(const Document& document, DocPos from) const;
-		DocPos findWordEnd(const Document& document, DocPos from) const;
+		bool isWord(ImWchar codepoint) const;
+		DocPos findStart(const Document& document, DocPos from) const;
+		DocPos findEnd(const Document& document, DocPos from) const;
 	} autocomplete;
 
 	// reset the editor's state
@@ -2154,7 +2453,7 @@ protected:
 	void renderActiveBracketBackground();
 	void renderSelections();
 	void renderTextMarkers();
-	void renderMatchingBracketLines();
+	void renderCodeBlockLines();
 	void renderSquiggles();
 	void renderText();
 	void renderCursorCarets();
@@ -2170,22 +2469,37 @@ protected:
 
 	// update editor state after changes caused by API calls or user interactions
 	bool updateState();
+	void preserveScrolling();
 
 	// keyboard and mouse interactions
 	void handleKeyboardInputs();
 	void handleMouseInteractions();
 
+	// perform predefined function
+	void performFunction(Function function, ImGuiKeyChord keychord);
+
 	// check visibility of a document position
 	bool isDocPosVisible(DocPos pos) const;
 
-	// coordinate transformation/normalization
+	// coordinate validation
+	inline bool isValidPos(DocPos pos) const { return document.isValidPos(pos); }
+	inline bool isValidPos(VisPos pos) const { return typeSetter.isValidPos(pos); }
+
+	// coordinate normalization
+	inline size_t normalizeLine(size_t line) const { return document.normalizeLine(line); }
+	inline DocPos normalizePos(DocPos pos) const { return document.normalizePos(pos); }
+	inline size_t normalizeRow(size_t row) const { return typeSetter.normalizeRow(row); }
+	inline VisPos normalizePos(VisPos pos) const { return typeSetter.normalizePos(pos); }
+
+	// coordinate transformation
 	inline VisPos docPos2VisPos(DocPos pos) const { return typeSetter.docPos2VisPos(document, pos); }
 	inline DocPos visPos2DocPos(VisPos pos) const { return typeSetter.visPos2DocPos(document, pos); }
 	inline ImVec2 visPos2ScreenPos(VisPos pos) const { return ImVec2(cursorScreenPos.x + textLeftOffset + pos.column * glyphSize.x, cursorScreenPos.y + pos.row * glyphSize.y); }
 
-	inline size_t normalizeLine(size_t line) const { return document.normalizeLine(line); }
-	inline DocPos normalizePos(DocPos pos) const { return document.normalizePos(pos); }
-	inline VisPos normalizePos(VisPos pos) const { return typeSetter.normalizePos(pos); }
+	// adjust document positions for insert and delete operations
+	static DocPos adjustPosForInsert(DocPos pos, const std::string_view& text);
+	static DocPos adjustPosForInsert(DocPos pos, DocPos start, DocPos end);
+	static DocPos adjustPosForDelete(DocPos pos, DocPos start, DocPos end);
 
 	// manipulate selections/cursors
 	void selectAll();
@@ -2195,6 +2509,7 @@ protected:
 	void selectToBrackets(bool includeBrackets);
 	void growSelections();
 	void shrinkSelections();
+	void selectColumn(ImVec2 mousePos);
 
 	// clipboard actions
 	void cut();
@@ -2202,6 +2517,10 @@ protected:
 	void paste();
 	void undo();
 	void redo();
+
+	// autocomplete support
+	void triggerAutoComplete();
+	void goToDefinition();
 
 	// access cursor locations
 	DocPos getCursorPosition(size_t cursor) const;
@@ -2232,6 +2551,7 @@ protected:
 	void replaceTextInAllCursors(const std::string_view& text);
 	void replaceSectionText(const DocPos& start, const DocPos& end, const std::string_view& text);
 	void insertSectionText(DocPos pos, const std::string_view& text);
+	void applyChanges(const Changes& changes, std::optional<DocPos> cursor=std::nullopt);
 
 	void openFindReplace();
 	void closeFindReplace();
@@ -2256,19 +2576,29 @@ protected:
 	// cursor/selection functions
 	void moveUp(size_t rows, bool select);
 	void moveDown(size_t rows, bool select);
-	void moveLeft(bool select, bool wordMode);
-	void moveRight(bool select, bool wordMode);
+	void moveLeft(bool select, bool fast);
+	void moveRight(bool select, bool fast);
 	inline void moveToTop(bool select) { moveTo(document.getTop(), select); }
 	inline void moveToBottom(bool select) { moveTo(document.getBottom(), select); }
 	inline void moveToStartOfLine(bool select) { moveTo(document.getStartOfLine(cursors.getCurrent().getInteractiveEnd()), select); }
 	inline void moveToEndOfLine(bool select) { moveTo(document.getEndOfLine(cursors.getCurrent().getInteractiveEnd()), select); }
-	void moveTo(DocPos coordinate, bool select);
+	void moveTo(DocPos pos, bool select);
+
+	// helper functions
+	DocPos getVisibleLeft(DocPos from, bool fast=false) const;
+	DocPos getVisibleRight(DocPos from, bool fast=false) const;
+	DocPos getLeftBeforeHiddenLines(DocPos pos) const;
+	DocPos getRightAfterHiddenLines(DocPos pos) const;
 
 	// add/delete characters
-	void handleCharacter(ImWchar character);
+	void handleCharacter(ImWchar codepoint);
 	void autoReplace(ImWchar character);
 	void handleBackspace(bool wordMode);
 	void handleDelete(bool wordMode);
+
+	// handle special keys
+	void handleTab();
+	void handleEscape();
 
 	// add/delete lines
 	void removeSelectedLines();
@@ -2296,13 +2626,13 @@ protected:
 	// transaction functions
 	// note that strings must be UTF-8 encoded
 	std::shared_ptr<Transaction> startTransaction(bool cancelsAutoComplete=true);
-	bool endTransaction(std::shared_ptr<Transaction> transaction);
+	bool endTransaction(const std::shared_ptr<Transaction>& transaction);
 
-	void insertTextIntoAllCursors(std::shared_ptr<Transaction> transaction, const std::string_view& text);
-	void deleteTextFromAllCursors(std::shared_ptr<Transaction> transaction);
-	void autoIndentAllCursors(std::shared_ptr<Transaction> transaction);
-	DocPos insertText(std::shared_ptr<Transaction> transaction, DocPos start, const std::string_view& text);
-	void deleteText(std::shared_ptr<Transaction> transaction, DocPos start, DocPos end);
+	void insertTextIntoAllCursors(const std::shared_ptr<Transaction>& transaction, const std::string_view& text);
+	void deleteTextFromAllCursors(const std::shared_ptr<Transaction>& transaction);
+	void autoIndentAllCursors(const std::shared_ptr<Transaction>& transaction);
+	DocPos insertText(const std::shared_ptr<Transaction>& transaction, DocPos start, const std::string_view& text);
+	void deleteText(const std::shared_ptr<Transaction>& transaction, DocPos start, DocPos end);
 
 	// folding support
 	inline bool isLineFoldable(size_t line) const { return lineFold.isFoldable(document, line); }
@@ -2312,9 +2642,10 @@ protected:
 
 	inline void resetCursorAnimationTimer() { cursorAnimationTimer = -0.3f; }
 
-	// rendering context
-	static constexpr size_t invalidLine = std::numeric_limits<size_t>::max();
+	// invalid index (used internally to mark size_t type indices as invalid)
+	static constexpr size_t invalidIndex = std::numeric_limits<size_t>::max();
 
+	// rendering context
 	bool firstFrame = true;
 	float cursorWidth;
 	ImVec2 cursorScreenPos;
@@ -2357,14 +2688,17 @@ protected:
 	static constexpr float miniMapViewPortActiveAlpha = 0.3f;
 
 	float cursorAnimationTimer = -0.3f;
-	size_t scrollToLineNumber = invalidLine;
+	size_t scrollToLineNumber = invalidIndex;
 	Scroll scrollToAlignment = Scroll::alignMiddle;
 	float scrollToFraction = 0.0f;
-	DocPos scrollToDocPos{invalidLine, 0};
+	DocPos scrollToDocPos{invalidIndex, 0};
 	float smoothScrollTargetY = -1.0f;
 	float smoothScrollTime = 0.0f;
 	static constexpr float smoothScrollDuration = 0.3f;
 	bool resetDearImGuiScrolling = false;
+
+	bool oldWordWrap = false;
+	size_t oldWordWrapColumns = 0;
 
 	size_t decoratorWidth = 0;
 	std::function<void(Decorator&)> decoratorCallback;
@@ -2390,6 +2724,10 @@ protected:
 	const Ligature* ligatureAt(size_t line, size_t index) const;
 	ImVec2 popupWindowPos;
 	DocPos popupDocPos;
+
+	// custom key mapping support
+	KeyMappings keyMappings;
+	std::function<void(ImGuiKeyChord)> customFunctionCallback;
 
 	// find and replace context
 	std::string findButtonLabel = "Find";
@@ -2420,7 +2758,7 @@ protected:
 	size_t activeBracketsIndex = 0;
 
 	bool focusOnFind = false;
-	bool findCancelledAutocomplete = false;
+	bool findCancelledAutoComplete = false;
 	std::string findText;
 	std::string replaceText;
 	bool caseSensitiveFind = false;
@@ -2435,18 +2773,25 @@ protected:
 	bool scrolling = false;
 	ImVec2 scrollStart;
 	bool selectingText = false;
+	bool selectingColumn = false;
 	bool deletesHappened = false;
 	std::function<void()> delayedChangeCallback;
 	std::chrono::milliseconds delayedChangeDelay;
 	std::chrono::system_clock::time_point delayedChangeReportTime;
 	bool delayedChangeDetected = false;
-	std::function<void()> languageChangeCallback;
+	std::function<void()> languageChangedCallback;
 
 	// buildin language support
-	static inline std::vector<std::string> builtinLanguages;
-	static inline std::unordered_set<std::string> builtinLanguagesIndex;
-	static inline std::unordered_map<std::string, std::function<const Language*()>> builtinLanguageCreators;
-	static inline std::unordered_map<std::string, std::function<const Language*()>> builtinLanguageExtensions;
+	struct LanguageRegistration {
+		std::string name;
+		std::function<Language*()> creator;
+		std::vector<std::string> extensions;
+	};
+
+	static inline std::vector<LanguageRegistration> builtinLanguages;
+	static inline std::unordered_map<std::string, size_t> builtinLanguageNameIndex;
+	static inline std::unordered_map<std::string, size_t> builtinLanguageExtensionIndex;
+	static inline std::vector<std::string> builtinLanguageNames;
 	static inline bool languagesRegistered = false;
 
 	// color palette support

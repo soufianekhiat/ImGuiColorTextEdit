@@ -29,20 +29,15 @@ In late December 2024, I decided that it was better for me to rewrite the code f
 the ground up while preserving the majority of the public APIs so it would be relatively
 simple for me (and others) to reuse my rewrite. One of my fundamental arguments
 for the rewrite was that the code had become hard to read and maintain (at least for me).
-I decided to create a more object-oriented internal architecture (see below) that made
-it clear who was responsible for what by using a layered approach. While rewriting
-the code, a number of new features were also added.
+I decided to create a more object-oriented internal architecture (see
+[documentation](docs/architecture.md)) that made it clear who was responsible for what
+by using a layered approach. While rewriting the code, a number of new features were also added.
 
 In April 2026, another large refactoring effort was undertaken to improve the
 architecture of the widget so that new features could be implemented. The biggest change
 was to make a distinction between document positions and visual positions (see below)
 which makes the editor use more of a Model-View-Controller (MVC) design pattern.
-This change enables implementation of Word Wrap, Line Folding and Minimaps but it breaks some
-API calls. We believe the public API is now better and more logical but it takes a little
-effort to port from the older versions to this new one. If you only want the old interface
-and forgo new features, the legacy release contains a version that is most compatible with
-older version of this editor. This legacy release will however not be maintained so you
-are warned.
+This change enables implementation of Word Wrap, Line Folding and Minimaps.
 
 The rewrites and now the maintenance of this code are part of a larger project
 ([ObjectTalk](https://github.com/goossens/ObjectTalk)) and this repository is simply
@@ -60,26 +55,32 @@ integrators have maximum flexibility to wrap the editor in their own context
 in the way they see fit. Public API calls to externally implement these
 features are however included.
 
+Note: This editor tries to use consistent terminology across all of its subsystems, so
+please have a look at the [terminology definitions](docs/terminology.md). This is important
+since the editor has built-in support for a number of languages and offers the opportunity
+to register other language definitions.
+
 ## Features
 
 - Works on MacOS, Linux and Windows.
 - Has look and feel similar to Visual Studio Code.
-- Works with latest Dear ImGui version (currently v1.92.9(b) & v 1.93.0) and does not use deprecated functions.
+- Works with latest Dear ImGui version (currently v1.93.0 & v 1.93.1) and does not use deprecated functions.
 - Supports dynamic font sizes (courtesy of Dear ImGui v1.92+). Implemented in the [example application](example/).
 - Supports UTF-8 encoding with 16/32 bit codepoints (based on Dear ImGui configuration, see below).
 - Is C++17 based (not unreasonable in 2026 I think) although Dear ImGui still uses C++11.
 - Has no runtime dependencies other than Dear ImGui and the C++17 Standard Template Library (STL).
 - Has full undo/redo capabilities and supports native clipboard with UTF-8 encoded strings.
-- Has extendable syntax highlighting for multiple builtin languages and APIs for custom languages.
-- Has support for limiting [builtin languages](docs/languages.md) at compile time.
+- Has configurable key mappings (see [documentation](docs/keyMappings.md) for details).
+- Has extendable syntax highlighting for multiple [builtin languages](docs/languages.md) and APIs for custom languages.
+- Has support for filtering [builtin languages](docs/languages.md) at compile time and API to register more languages.
 - Has customizable color palettes (a dark and light version that work with Dear ImGui defaults are included).
 - Has option to automatically insert spaces on tabs.
-- Has find/replace user interface and API with full undo/redo (the user interface can be disabled when the application provides its own search).
+- Has find/replace user interface and API with full undo/redo (the user interface can be disabled through [configurable key mappings](docs/keyMappings.md)).
 - Find has options for whole word and/or case-sensitive searches.
 - Has support for configurable word wrap (see [description](docs/wordwrap.md), default is off).
 - Supports optional line folding like Visual Studio Code (default is off).
-- Folding works on brackets (for all languages) and on indentation for languages like Python.
-- Provides optional autocomplete framework (see [more information here](docs/autocomplete.md), default is off).
+- Folding works on brackets (for all languages), on indentation for languages like Python and on keywords for languages like Lua (see [documentation](docs/lineFolding.md) for details).
+- Provides optional autocomplete framework (see [documentation](docs/autocomplete.md) for details, default is off).
 - Has marker API to specify lines and/or line numbers to highlight and optional show tooltips (see [example](docs/markers.md)).
 - Has squiggle API to underline or highlight parts of the text like Visual Studio Code and optional show tooltips (see [example](docs/squiggles.md)).
 - Has optional full minimap similar to Visual Studio Code.
@@ -90,9 +91,10 @@ features are however included.
 - Provides optional and customizable right click (control + click on MacOS) context menus for line numbers or text lines (see [example](docs/contextMenus.md))
 - Provides a glyph hover-over help system (see [example](docs/hover.md)).
 - Provides auto completion for paired glyphs (\[, \{, \(, \", \') (can be turned on and off).
-- If auto complete is turned on, accidentally typed closing glyphs are ignored.
-- If auto complete is turned on, selections can be surrounded by paired glyphs.
+- If auto complete for paired glyphs is turned on, accidentally typed closing glyphs are ignored.
+- If auto complete for paired glyphs is turned on, selections can be surrounded by paired glyphs.
 - Supports bracket matching and coloring similar to Visual Studio Code (can be turned on and off).
+- Supports optional codeblock highlighting with lines on left side, default is on.
 - Supports multiple cursors and multiple selections.
 - Optionally highlight the line(s) currently under the cursor(s).
 - Provides auto indent with simplified implementation (can be turned on and off).
@@ -106,7 +108,6 @@ features are however included.
 - Supports caret(s)/cursor(s) hiding through API (default is that they are visible even in readonly mode).
 - Supports custom caret rendering through a callback (see [example](docs/customCaret.md)).
 - Supports custom line number rendering through a callback (see [example](docs/customLineNumbers.md)).
-- No longer uses regular expressions for colorizing text (see below).
 - Provides an example Language Server Protocol (LSP) bridge (see [example](docs/lsp.md)).
 - Calls the application to go to the definition of the identifier under the cursor (Alt+G) and back and forward through the places it went (Alt+Left, Alt+Right, the mouse's buttons), with optional companions that keep those places, index the includes and symbols of C-like sources and watch files (see [details](docs/goToDefinition.md)).
 - Provides an optional companion widget to show differences between versions of text (see below).
@@ -127,7 +128,7 @@ Dear ImGui context by doing the following:
 - Use the public API to set editor options or interact with the editor's contents.
 - Call the TextEditor's Render member function every frame in your Dear ImGui loop.
 - If you plan to use non-ASCII characters in your text, see the Unicode section below.
-- Configure Dear ImGui's clipboard functions since that is what this editor uses.
+- Configure Dear ImGui's clipboard functions since that is what this editor uses. This is automatic if you use one of the backends provided by Dear ImGui.
 
 If you also want to use the TextDiff widget, you must:
 
@@ -141,7 +142,7 @@ For a complete example of both widgets, please see the [example folder](example/
 
 **Note**: Like ImGui, it is recommended that you compile and link TextEditor and TextDiff
 as a static library or directly as part of your sources (as suggested above).
-However, if you must and are compiling TextEditor and/or TextDiff as separate DLLs, make sure
+However, if you must and are compiling TextEditor and TextDiff as a DLL, make sure
 you set the current ImGui context with TextEditor::SetImGuiContext(ImGuiContext* ctx).
 This ensures that global ImGui variables are correctly shared across the DLL boundary.
 See GImGui documentation in imgui.cpp for more details.
@@ -191,6 +192,7 @@ See GImGui documentation in imgui.cpp for more details.
 	- Double left mouse clicks not on a bracket or parenthesis, select a word. Adding Shift extends current selection.
 	- Triple left mouse clicks select a line. Adding Shift extends current selection.
 	- Dragging mouse with left mouse button selects text. Shift extends current selection.
+	- Shift + Alt + dragging mouse with left mouse button selects a column of text.
 	- Super-Shift-RightArrow (on MacOS) and Alt-Shift-RightArrow (on Linux and Windows) grows all selections. First the current word, than just the content of a bracketed block, than including the  brackets. Continuously hitting the key combination keeps growing the selections.
 	- Super-Shift-LeftArrow (on MacOS) and Alt-Shift-LeftArrow (on Linux and Windows) shrinks all selections. First the bracketed block, that just the content of the block. Continuously hitting the key combination keeps shrinking the selections.
 	- Left mouse clicking or dragging over line numbers select line(s).
@@ -209,8 +211,8 @@ See GImGui documentation in imgui.cpp for more details.
 	- Ctrl-Shift-Enter adds line above.
 
 - Delete Text:
-	- (shift-)Backspace key deletes character to the left of cursor or deletes selection(s).
-	- (shift-)Delete key deletes character to the right of cursor or deletes selection(s).
+	- (shift-)Backspace key deletes glyph to the left of cursor or deletes selection(s).
+	- (shift-)Delete key deletes glyph to the right of cursor or deletes selection(s).
 	- Ctrl-Backspace (Alt-Backspace on MacOS) deletes the word to left of the cursor.
 	- Ctrl-Delete (Alt-Delete on MacOS) deletes the word to right of the cursor.
 	- Ctrl-Shift-K deletes all selected lines.
@@ -234,7 +236,7 @@ See GImGui documentation in imgui.cpp for more details.
 	- When the find and replace window is disabled (see SetFindReplaceEnabled), these shortcuts are left to the application.
 
 - AutoComplete:
-	- Once configured, Ctrl-space (or a custom key combination) triggers a manual autocomplete (even on MacOS as Cmd-space globally triggers Spotlight searching on that platform).
+	- Once configured, Ctrl-space (or custom key combination(s)) triggers a manual autocomplete (even on MacOS as Cmd-space globally triggers Spotlight searching on that platform).
 	- Typing also triggers autocomplete (based on context).
 	- You can configure which triggers you want (the default is for both manual and automatic (by just typing) to be active).
 	- AutoComplete does not work when multiple cursors are active.
@@ -244,7 +246,7 @@ See GImGui documentation in imgui.cpp for more details.
 
 ## Unicode and UTF-8
 
-This rewrite of TextEditor uses UTF-8 encoded strings for the public API
+This rewrite of TextEditor uses UTF-8 encoded strings for most of the public API
 and to interact with the clipboard like the original TextEditor versions.
 The original and most of its forks use UTF-8 on the private side as well
 which is effective from a storage perspective but it makes all the
@@ -261,7 +263,7 @@ Regardless of whether 16 or 32 bit codepoints are used, it is your responsibilit
 to ensure Dear ImGui is configured with the correct font and font size. As of
 Dear ImGui v1.92, you can use dynamically sized fonts and use any font glyph
 without setting up glyph ranges or a font atlas yourself. All this functionality
-is in the Dear ImGui core and the TextEditor uses it. Please see the
+is in the Dear ImGui core and the TextEditor just uses it. Please see the
 [example application](example/) on how to use PushFont/PopFont around the
 TextEditor Render function. The demo app also shows how to increase/decrease
 the font size on the fly.
@@ -288,8 +290,9 @@ TextDiff is a separate widget that allows you to show the differences between
 two versions of some text while preserving color highlighting. The code for this
 widget is in separate files (see integration above) so it is optional. TextDiff
 is not a standalone widget as it "borrows" code and algorithms from TextEditor.
-If you use TextDiff, you must also include TextEditor.h and TextEditor.cpp in
-your project. TextDiff is readonly and has two modes:
+If you use TextDiff, you must also include TextEditor.h, TextEditor.cpp,
+TextEditorLanguages anf the languages folder in your project. TextDiff is
+readonly and has two modes:
 
 - **Integrated view** where differences are depicted vertically using the standard "diff" look and feel. This is the default view.
 

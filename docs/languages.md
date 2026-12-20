@@ -9,15 +9,17 @@ Currently the following languages are supported:
 - C#
 - GLSL
 - HLSL
+- JavaScript
 - Json
 - Julia
 - Lua
 - Markdown
 - Python
+- Shell
 - SQL
 - WGSL
 
-By default, the TextEditor includes all included languages and makes it a runtime choice to use them or not.
+By default, the TextEditor includes all provided languages and makes it a runtime choice to use them or not.
 If you want to slim down the TextEditor, you can change the included language definitions at compile time
 based on the content of the TextEditorLanguages.h file.
 
@@ -38,7 +40,7 @@ You can deactivate/remove unwanted/unused definitions in the TextEditorLanguages
 or removing the corresponding include and RegisterLanguage statements.
 
 One important note is that some languages reuse parts of the C language definition so although you
-might not need C directly, if you use AngelScript, C++, C#, GLSL, HLSL, Lua, Python, SQL or Wgsl,
+might not need C directly, if you use AngelScript, C++, C#, GLSL, HLSL, JavaScript, Lua, Python, Shell, SQL or Wgsl,
 the C definition is automatically included.
 
 # Define language definitions outside the core

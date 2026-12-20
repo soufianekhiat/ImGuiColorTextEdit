@@ -77,6 +77,43 @@ int main(int, char**) {
 
 
 //
+//	Rainbow (dummy language)
+//
+
+struct Rainbow {
+	static TextEditor::Iterator tokenize(TextEditor::Iterator start, TextEditor::Iterator, TextEditor::Color& color) {
+		static size_t offset = static_cast<size_t>(TextEditor::Color::customColor1);
+		static size_t token = 0;
+		static size_t index = 0;
+
+		color = static_cast<TextEditor::Color>(offset + token);
+
+		if (++index == 2) {
+			index = 0;
+
+			if (++token == 9) {
+				token = 0;
+			}
+		}
+
+		return ++start;
+	}
+
+	static TextEditor::Language* getDefinition() {
+		static bool initialized = false;
+		static TextEditor::Language language;
+
+		if (!initialized) {
+			language.customTokenizer = tokenize;
+			initialized = true;
+		}
+
+		return &language;
+	}
+};
+
+
+//
 //	getDocumentDirectory
 //
 
@@ -120,6 +157,7 @@ Editor::Editor() {
 
 	setLanguageByName("C++");
 
+	editor.RegisterLanguage("Rainbow", Rainbow::getDefinition, {".rainbow"});
 	editor.SetShowMiniMapEnabled(true);
 	editor.SetFocus();
 
@@ -424,7 +462,7 @@ void Editor::renderMenuBar() {
 			ImGui::EndMenu();
 		}
 
-		if (ImGui::BeginMenu("Find", editor.IsFindReplaceEnabled())) {
+		if (ImGui::BeginMenu("Find")) {
 			if (ImGui::MenuItem("Find", " " SHORTCUT "F")) { editor.OpenFindReplaceWindow(); }
 			if (ImGui::MenuItem("Find Next", " " SHORTCUT "G", nullptr, editor.HasFindString())) { editor.FindNext(); }
 			if (ImGui::MenuItem("Find All", "^" SHORTCUT "G", nullptr, editor.HasFindString())) { editor.FindAll(); }
@@ -478,13 +516,13 @@ void Editor::renderMenuBar() {
 			flag = editor.IsShowLineNumbersEnabled(); if (ImGui::MenuItem("Show Line Numbers", nullptr, &flag)) { editor.SetShowLineNumbersEnabled(flag); };
 			flag = editor.IsShowCurrentLineHighlightEnabled(); if (ImGui::MenuItem("Show Current Line Highlight", nullptr, &flag)) { editor.SetShowCurrentLineHighlightEnabled(flag); };
 			flag = editor.IsShowingMatchingBrackets(); if (ImGui::MenuItem("Show Matching Brackets", nullptr, &flag)) { editor.SetShowMatchingBrackets(flag); };
+			flag = editor.IsShowingCodeBlockLines(); if (ImGui::MenuItem("Show Codeblock Lines", nullptr, &flag)) { editor.SetShowCodeBlockLines(flag); };
 			flag = editor.IsCompletingPairedGlyphs(); if (ImGui::MenuItem("Complete Matching Glyphs", nullptr, &flag)) { editor.SetCompletePairedGlyphs(flag); };
 			flag = editor.IsShowMiniMapEnabled(); if (ImGui::MenuItem("Show Mini Map", nullptr, &flag)) { editor.SetShowMiniMapEnabled(flag); };
 			flag = editor.IsShowScrollbarMiniMapEnabled(); if (ImGui::MenuItem("Show Scrollbar Mini Map", nullptr, &flag)) { editor.SetShowScrollbarMiniMapEnabled(flag); };
 			flag = editor.IsShowPanScrollIndicatorEnabled(); if (ImGui::MenuItem("Show Pan/Scroll Indicator", nullptr, &flag)) { editor.SetShowPanScrollIndicatorEnabled(flag); };
 			flag = editor.IsSmoothScrollingEnabled(); if (ImGui::MenuItem("Smooth Scrolling", nullptr, &flag)) { editor.SetSmoothScrollingEnabled(flag); };
 			flag = editor.IsMiddleMousePanMode(); if (ImGui::MenuItem("Middle Mouse Pan Mode", nullptr, &flag)) { if (flag) editor.SetMiddleMousePanMode(); else editor.SetMiddleMouseScrollMode(); };
-			flag = editor.IsFindReplaceEnabled(); if (ImGui::MenuItem("Find/Replace Enabled", nullptr, &flag)) { editor.SetFindReplaceEnabled(flag); };
 
 			ImGui::Separator();
 
@@ -513,20 +551,28 @@ void Editor::renderMenuBar() {
 			if (ImGui::MenuItem("Trie-based AutoComplete", nullptr, &demoTrieAutoComplete)) { toggleTrieAutoComplete(); }
 			if (ImGui::MenuItem("Language Server Protocol Bridge", nullptr, &demoLspBridge)) { toggleLspBridge(); }
 			if (ImGui::MenuItem("Show Word at Mouse", nullptr, &showWordAtMouse)) { toggleShowWordAtMouse(); }
+			if (ImGui::MenuItem("Show Qualified Identifier at Mouse", nullptr, &showQualifiedIdentifierAtMouse)) { toggleShowQualifiedIdentifierAtMouse(); }
 			if (ImGui::MenuItem("Show DocPos at Mouse", nullptr, &showDocPosAtMouse)) { toggleShowDocPosAtMouse(); }
 			if (ImGui::MenuItem("Show Line Markers", nullptr, &showLineMarkers)) { toggleLineMarkers(); }
 			if (ImGui::MenuItem("Show Line Decorator", nullptr, &showLineDecorator)) { toggleLineDecorator(); }
 			if (ImGui::MenuItem("Show Custom Caret", nullptr, &showCustomCaret)) { toggleCustomCaret(); }
 			if (ImGui::MenuItem("Show Custom Line Numbers", nullptr, &showCustomLineNumbers)) { toggleCustomLineNumbers(); }
 			if (ImGui::MenuItem("Show Context Menus", nullptr, &showContextMenus)) { toggleContextMenus(); }
+			if (ImGui::MenuItem("Disable Built-in Find/Replace", nullptr, &disableFindReplace)) { toggleFindReplace(); }
 			if (ImGui::MenuItem("Enable Unicode Line Break Algorithm", nullptr, &enableUnicodeLineBreakAlgorithm)) { toggleLineBreak(); }
+
 			ImGui::Separator();
 			if (ImGui::MenuItem("Add Squiggle(s)", nullptr, nullptr, editor.AnyCursorHasSelection())) { showAddSquiggle(); }
 			if (ImGui::MenuItem("Clear Squiggles", nullptr, nullptr, editor.HasSquiggles())) { clearSquiggles(); }
 			if (ImGui::MenuItem("Clear Squiggles by Type", nullptr, nullptr, editor.HasSquiggles())) { showClearSquiggles(); }
+
 			ImGui::Separator();
 			if (ImGui::MenuItem("Insert Simplified Chinese")) { insertSimplifiedChinese(); }
+			if (ImGui::MenuItem("Apply Compound Transaction")) { applyCompoundTransaction(); }
+			if (ImGui::MenuItem("Apply Validated Compound Transaction")) { applyValidatedCompoundTransaction(); }
+			if (ImGui::MenuItem("Apply Transaction Aggregation")) { applyTransactionAggregation(); }
 
+			ImGui::Separator();
 			if (ImGui::MenuItem("Load from std::wstring_view", nullptr, nullptr, !isSavable())) { loadWString(); }
 
 #if (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L) || (__cplusplus >= 202002L)
@@ -632,13 +678,20 @@ void Editor::renderStatusBar() {
 	}
 
 	// support show word at mouse
-	std::string wordStatus;
+	std::string atMouseStatus;
 
 	if (showWordAtMouse) {
 		auto word = editor.GetWordAtMousePos(ImGui::GetMousePos());
 
 		if (word.size()) {
-			wordStatus = std::format("Word: {}  ", word);
+			atMouseStatus = std::format("Word: {}  ", word);
+		}
+
+	} else if (showQualifiedIdentifierAtMouse) {
+		const auto name = editor.GetQualifiedIdentifier(editor.GetDocPosAtMousePos(ImGui::GetMousePos()));
+
+		if (name.size()) {
+			atMouseStatus = std::format("Qualified name: {}  ", name);
 		}
 	}
 
@@ -650,7 +703,7 @@ void Editor::renderStatusBar() {
 	auto status = std::format(
 		"{}{}Ln {}, Col {}  Tab Size: {}  File: {}",
 		docPosStatus,
-		wordStatus,
+		atMouseStatus,
 		cursorPos.row + 1,
 		cursorPos.column + 1,
 		tabSize,
@@ -845,6 +898,13 @@ void Editor::renderSaveAs() {
 		// open selected file if required
 		if (dialog.SelectedSaveAs()) {
 			filename = dialog.GetSelectedPath();
+
+			auto language = editor.GetLanguage();
+
+			if (language && language->extensions.size()) {
+				filename.replace_extension(language->extensions[0]);
+			}
+
 			saveFile();
 			state = State::edit;
 		}
@@ -1217,12 +1277,39 @@ void Editor::toggleLspBridge() {
 //
 
 void Editor::toggleShowWordAtMouse() {
+	// word and qualified name at mouse are mutually exclusive
+	if (showQualifiedIdentifierAtMouse) {
+		showQualifiedIdentifierAtMouse = false;
+		Toastr::Instance().Info("Show qualified identifier at mouse deactivated");
+	}
+
 	// see if we are turning it on or off
 	if (showWordAtMouse) {
 		Toastr::Instance().Info("Show word at mouse activated");
 
 	} else {
 		Toastr::Instance().Info("Show word at mouse deactivated");
+	}
+}
+
+
+//
+//	Editor::toggleShowQualifiedIdentifierAtMouse
+//
+
+void Editor::toggleShowQualifiedIdentifierAtMouse() {
+	// word and qualified name at mouse are mutually exclusive
+	if (showWordAtMouse) {
+		showWordAtMouse = false;
+		Toastr::Instance().Info("Show word at mouse deactivated");
+	}
+
+	// see if we are turning it on or off
+	if (showQualifiedIdentifierAtMouse) {
+		Toastr::Instance().Info("Show qualified identifier at mouse activated");
+
+	} else {
+		Toastr::Instance().Info("Show qualified identifier at mouse deactivated");
 	}
 }
 
@@ -1399,6 +1486,32 @@ void Editor::toggleContextMenus() {
 
 
 //
+//	Editor::toggleFindReplace
+//
+
+void Editor::toggleFindReplace() {
+	// see if we are disabling or not
+	if (disableFindReplace) {
+		auto keyMappings = editor.GetKeyMappings();
+		keyMappings.deleteMapping(ImGuiMod_Ctrl | ImGuiKey_F);
+		keyMappings.deleteMapping(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F);
+		keyMappings.deleteMapping(ImGuiMod_Ctrl | ImGuiKey_G);
+		editor.SetKeyMappings(keyMappings);
+		Toastr::Instance().Info("Built-in Find/Replace disabled");
+
+	} else {
+		auto keyMappings = editor.GetKeyMappings();
+		keyMappings.insertMapping(ImGuiMod_Ctrl | ImGuiKey_F, false, TextEditor::Function::openFindReplace);
+		keyMappings.insertMapping(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F, false, TextEditor::Function::findAll);
+		keyMappings.insertMapping(ImGuiMod_Ctrl | ImGuiKey_G, false, TextEditor::Function::findNext);
+		editor.SetKeyMappings(keyMappings);
+		Toastr::Instance().Info("Built-in Find/Replace enabled");
+	}
+
+}
+
+
+//
 //	Editor::toggleLineBreak
 //
 
@@ -1444,6 +1557,62 @@ void Editor::clearSquiggles() {
 void Editor::insertSimplifiedChinese() {
 	ImGui::SetClipboardText((const char*) u8"宽敞");
 	editor.Paste();
+}
+
+
+//
+//	Editor::applyCompoundTransaction
+//
+
+void Editor::applyCompoundTransaction() {
+	TextEditor::Changes changes;
+
+	for (size_t i = 0; i < 64; i++) {
+		changes.deleteText(TextEditor::DocPos(i, 0), TextEditor::DocPos(i + 1, 0));
+	};
+
+	changes.insertText(TextEditor::DocPos(0, 0), "insert at top\n");
+	changes.insertText(TextEditor::DocPos(1024, 0), "insert past bottom");
+	editor.ApplyChanges(changes, TextEditor::DocPos(1, 0));
+}
+
+
+//
+//	Editor::applyValidatedCompoundTransaction
+//
+
+void Editor::applyValidatedCompoundTransaction() {
+	TextEditor::Changes changes;
+
+	for (size_t i = 0; i < editor.GetLineCount() - 2; i += 2) {
+		changes.deleteText(TextEditor::DocPos(i, 0), TextEditor::DocPos(i + 1, 0));
+	};
+
+	changes.insertText(TextEditor::DocPos(0, 0), "insert at top\n");
+	const auto validatedChanges = changes.validateAndOrder(editor);
+
+	if (validatedChanges) {
+		editor.ApplyChanges(
+			validatedChanges.value(),
+			validatedChanges.value().applyChangesToPosition(editor, TextEditor::DocPos(16, 0)));
+	}
+}
+
+
+//
+//	Editor::applyTransactionAggregation
+//
+
+void Editor::applyTransactionAggregation() {
+	editor.StartTransactionAggregation();
+	editor.SelectRegion(TextEditor::DocPos(0, 0), TextEditor::DocPos(4, 0));
+	editor.IndentLines();
+	editor.SelectRegion(TextEditor::DocPos(4, 0), TextEditor::DocPos(6, 0));
+	editor.ToggleComments();
+	editor.SelectRegion(TextEditor::DocPos(6, 0), TextEditor::DocPos(8, 0));
+	editor.SelectionToUpperCase();
+	editor.InsertSectionText(TextEditor::DocPos(0, 0), "Insert Some Text\n");
+	editor.EndTransactionAggregation();
 }
 
 
