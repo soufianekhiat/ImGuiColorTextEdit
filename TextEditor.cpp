@@ -326,37 +326,29 @@ void TextEditor::renderActiveBracketBackground() {
 		const auto active = getActiveBrackets();
 
 		if (active != bracketeer.end() && active->visible) {
-			if (document[active->start.line].foldingState != FoldingState::hidden) {
-				const auto startVis = docPos2VisPos(active->start);
+			// the opener and the closer, each its glyphs (a bracket one, a keyword its word, a tag the tag)
+			// on the visual row it starts on
+			const auto highlight = [this](DocPos pos, size_t length) {
+				if (document[pos.line].foldingState != FoldingState::hidden) {
+					const auto vis = docPos2VisPos(pos);
+					const auto last = docPos2VisPos(DocPos(pos.line, pos.index + length - 1));
 
-				if (startVis.row >= firstVisibleRow && startVis.row <= lastVisibleRow) {
-					const auto a = columnToX(startVis.row, startVis.column);
-					const auto b = columnToX(startVis.row, startVis.column + 1);
-					const auto x = cursorScreenPos.x + textLeftOffset;
-					const auto y = cursorScreenPos.y + startVis.row * glyphSize.y;
+					if (vis.row >= firstVisibleRow && vis.row <= lastVisibleRow) {
+						const auto a = columnToX(vis.row, vis.column);
+						const auto b = columnToX(vis.row, last.row == vis.row ? last.column + 1 : vis.column + 1);
+						const auto x = cursorScreenPos.x + textLeftOffset;
+						const auto y = cursorScreenPos.y + vis.row * glyphSize.y;
 
-					drawList->AddRectFilled(
-						ImVec2(x + std::min(a, b), y),
-						ImVec2(x + std::max(a, b), y + glyphSize.y),
-						palette.get(Color::matchingBracketBackground));
+						drawList->AddRectFilled(
+							ImVec2(x + std::min(a, b), y),
+							ImVec2(x + std::max(a, b), y + glyphSize.y),
+							palette.get(Color::matchingBracketBackground));
+					}
 				}
-			}
+			};
 
-			if (document[active->end.line].foldingState != FoldingState::hidden) {
-				const auto endVis = docPos2VisPos(active->end);
-
-				if (endVis.row >= firstVisibleRow && endVis.row <= lastVisibleRow) {
-					const auto a = columnToX(endVis.row, endVis.column);
-					const auto b = columnToX(endVis.row, endVis.column + 1);
-					const auto x = cursorScreenPos.x + textLeftOffset;
-					const auto y = cursorScreenPos.y + endVis.row * glyphSize.y;
-
-					drawList->AddRectFilled(
-						ImVec2(x + std::min(a, b), y),
-						ImVec2(x + std::max(a, b), y + glyphSize.y),
-						palette.get(Color::matchingBracketBackground));
-				}
-			}
+			highlight(active->start, active->startLength);
+			highlight(active->end, active->endLength);
 		}
 	}
 }
@@ -2062,10 +2054,10 @@ void TextEditor::selectToBrackets(bool includeBrackets) {
 
 		if (bracket != bracketeer.end()) {
 			if (includeBrackets) {
-				cursor.update(bracket->start, document.getRight(bracket->end));
+				cursor.update(bracket->start, bracket->afterEnd(document));
 
 			} else {
-				cursor.update(document.getRight(bracket->start), bracket->end);
+				cursor.update(bracket->afterStart(document), bracket->end);
 			}
 		}
 	}
@@ -2091,7 +2083,9 @@ void TextEditor::growSelections() {
 				const auto bracket = bracketeer.getEnclosingBrackets(start, end);
 
 				if (bracket != bracketeer.end()) {
-					cursor.update(document.getRight(bracket->start), bracket->end);
+					// inside the pair, then the pair with its opener and closer
+					const auto inner = bracket->afterStart(document);
+					cursor.update(start == inner && end == bracket->end ? bracket->start : inner, start == inner && end == bracket->end ? bracket->afterEnd(document) : bracket->end);
 				}
 			}
 
@@ -2124,7 +2118,7 @@ void TextEditor::shrinkSelections() {
 				const auto bracket = bracketeer.getInnerBrackets(start, end);
 
 				if (bracket != bracketeer.end()) {
-					cursor.update(bracket->start, document.getRight(bracket->end));
+					cursor.update(bracket->start, bracket->afterEnd(document));
 				}
 			}
 		}
@@ -5676,8 +5670,10 @@ void TextEditor::Bracketeer::update(const Config& config, Document& document, bo
 	} else if (showMatchingBrackets && (configChanged || recolored || document.isUpdated())) {
 		// an edit that inserted or deleted no line and left the brackets of every line it changed as
 		// they were (typing in a line, mostly): the pairs stay, their brackets only move along their lines
+		// (not for keyword and tag blocks: a word typed inside a line can open or close one)
 		if (!configChanged && !recolored && !document.isStructureChanged() &&
-			!(language && language->indentationForBlocks) && tokens.size() == document.size()) {
+			!(language && (language->indentationForBlocks || language->tagBlocks || !language->keywordBlocks.empty())) &&
+			tokens.size() == document.size()) {
 
 			const auto first = document.getFirstChangedLine();
 			const auto last = std::max(document.getLastChangedLine(), lastColorized);
@@ -5703,13 +5699,161 @@ void TextEditor::Bracketeer::update(const Config& config, Document& document, bo
 			line.clear();
 		}
 
+		// keyword and tag blocks: pairs with a name (the opening word, the tag's name), opened like a bracket
+		// and closed by a word paired with the opener's (keywords) or by a closing tag of the same name, which
+		// first closes what was left open inside it (tags)
+		const bool keywordBlocks = language && !language->keywordBlocks.empty();
+		const bool tagBlocks = language && language->tagBlocks;
+		const bool caseSensitive = !language || language->caseSensitive;
+
+		const auto isWordChar = [](ImWchar c) {
+			return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+		};
+
+		const auto isNameChar = [&](ImWchar c) {
+			return isWordChar(c) || c == '-' || c == ':' || c == '.';
+		};
+
+		const auto toName = [](const Line& glyphs, size_t from, size_t to, bool lower) {
+			std::string name;
+
+			for (auto i = from; i < to; i++) {
+				char utf8[4];
+				name.append(utf8, CodePoint::write(utf8, lower ? CodePoint::toLower(glyphs[i].codepoint) : glyphs[i].codepoint));
+			}
+
+			return name;
+		};
+
+		const auto open = [&](ImWchar startChar, DocPos pos, size_t length, std::string name) {
+			levels.emplace_back(size());
+			emplace_back(startChar, pos, static_cast<ImWchar>(0), DocPos(0, 0), level, true);
+			back().startLength = length;
+			back().name = std::move(name);
+			level++;
+		};
+
+		// closes the pair open at `depth` in levels, dropping those opened after it (a bracket among them is
+		// an error)
+		const auto close = [&](size_t depth, ImWchar endChar, DocPos pos, size_t length) {
+			while (levels.size() > depth + 1) {
+				const auto index = levels.back();
+				levels.pop_back();
+				level--;
+
+				if (at(index).name.empty()) {
+					document[at(index).start.line][at(index).start.index].color = Color::matchingBracketError;
+				}
+
+				erase(begin() + index);
+			}
+
+			auto& pair = at(levels.back());
+			levels.pop_back();
+			level--;
+			pair.endChar = endChar;
+			pair.end = pos;
+			pair.endLength = length;
+		};
+
+		const auto isStartWord = [&](const std::string& word) {
+			for (const auto& block : language->keywordBlocks) {
+				if (block.first == word) {
+					return true;
+				}
+			}
+
+			return false;
+		};
+
+		const auto closesWord = [&](const std::string& opener, const std::string& word) {
+			for (const auto& block : language->keywordBlocks) {
+				if (block.first == opener && block.second == word) {
+					return true;
+				}
+			}
+
+			return false;
+		};
+
+		// the elements of HTML that have no end tag
+		static const char* const voidElements[] = {
+			"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"};
+
 		// process all the glyphs
 		for (size_t line = 0; line < document.size(); line++) {
 			for (size_t index = 0; index < document[line].size(); index++) {
-				auto& glyph = document[line][index];
+				auto& glyphs = document[line];
+				auto& glyph = glyphs[index];
 
 				if (isBracket(glyph)) {
 					tokens[line].push_back(Token{glyph.codepoint, index, noPair, false});
+				}
+
+				// a tag outside comments and strings
+				if (tagBlocks && glyph.codepoint == '<' && glyph.color != Color::comment && glyph.color != Color::string) {
+					auto i = index + 1;
+					const bool closing = i < glyphs.size() && glyphs[i].codepoint == '/';
+					i += closing ? 1 : 0;
+					const auto nameStart = i;
+
+					if (i < glyphs.size() && isWordChar(glyphs[i].codepoint) && !(glyphs[i].codepoint >= '0' && glyphs[i].codepoint <= '9')) {
+						while (i < glyphs.size() && isNameChar(glyphs[i].codepoint)) {
+							i++;
+						}
+
+						const auto name = toName(glyphs, nameStart, i, true);
+						auto tagEnd = i;
+
+						while (tagEnd < glyphs.size() && glyphs[tagEnd].codepoint != '>') {
+							tagEnd++;
+						}
+
+						const bool selfClosed = tagEnd < glyphs.size() && glyphs[tagEnd - 1].codepoint == '/';
+						const auto length = (tagEnd < glyphs.size() ? tagEnd + 1 : i) - index;
+
+						if (closing) {
+							for (auto depth = levels.size(); depth-- > 0;) {
+								const auto& pair = at(levels[depth]);
+
+								if (pair.startChar == '<' && pair.name == name) {
+									close(depth, '<', DocPos(line, index), length);
+									break;
+								}
+							}
+
+						} else if (!selfClosed && std::find_if(std::begin(voidElements), std::end(voidElements), [&](const char* v) { return name == v; }) == std::end(voidElements)) {
+							open('<', DocPos(line, index), length, name);
+						}
+
+						index = i - 1;
+						continue;
+					}
+				}
+
+				// a whole word colored as a keyword or a declaration
+				const auto isKeyword = [](const Glyph& g) { return g.color == Color::keyword || g.color == Color::declaration; };
+
+				if (keywordBlocks && isKeyword(glyph) && isWordChar(glyph.codepoint) &&
+					(index == 0 || !isKeyword(glyphs[index - 1]) || !isWordChar(glyphs[index - 1].codepoint))) {
+
+					auto i = index;
+
+					while (i < glyphs.size() && isKeyword(glyphs[i]) && isWordChar(glyphs[i].codepoint)) {
+						i++;
+					}
+
+					const auto word = toName(glyphs, index, i, !caseSensitive);
+
+					if (levels.size() && !at(levels.back()).name.empty() && at(levels.back()).startChar != '<' && closesWord(at(levels.back()).name, word)) {
+						close(levels.size() - 1, glyph.codepoint, DocPos(line, index), i - index);
+
+					} else if (isStartWord(word)) {
+						open(glyph.codepoint, DocPos(line, index), i - index, word);
+					}
+
+					index = i - 1;
+					continue;
 				}
 
 				// handle a "bracket opener" that is not in a comment, string or preprocessor statement
@@ -5719,6 +5863,10 @@ void TextEditor::Bracketeer::update(const Config& config, Document& document, bo
 					emplace_back(glyph.codepoint, DocPos(line, index), static_cast<ImWchar>(0), DocPos(0, 0), level, true);
 					glyph.color = levelColor(level);
 					level++;
+
+				// a bracket closer inside an open keyword or tag block does not end it
+				} else if (isBracketCandidate(glyph) && CodePoint::isBracketCloser(glyph.codepoint) && levels.size() && !at(levels.back()).name.empty()) {
+					glyph.color = Color::matchingBracketError;
 
 				// handle a "bracket closer" that is not in a comment, string or preprocessor statement
 				} else if (isBracketCandidate(glyph) && CodePoint::isBracketCloser(glyph.codepoint)) {
@@ -5750,11 +5898,15 @@ void TextEditor::Bracketeer::update(const Config& config, Document& document, bo
 			}
 		}
 
-		// handle levels left open and mark them as errors
+		// handle levels left open and mark them as errors (brackets; keywords and tags keep their color)
 		if (levels.size()) {
 			for (auto i = levels.rbegin(); i < levels.rend(); i++) {
 				const auto& start = at(*i).start;
-				document[start.line][start.index].color = Color::matchingBracketError;
+
+				if (at(*i).name.empty()) {
+					document[start.line][start.index].color = Color::matchingBracketError;
+				}
+
 				erase(begin() + *i);
 			}
 		}
@@ -5925,7 +6077,7 @@ TextEditor::Bracketeer::const_iterator TextEditor::Bracketeer::getEnclosingBrack
 			i--;
 
 			if (i->level < ceiling) {
-				if (i->end >= location) {
+				if (i->last() >= location) {
 					return i;
 				}
 

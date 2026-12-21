@@ -93,6 +93,7 @@ features are however included.
 - If auto complete is turned on, accidentally typed closing glyphs are ignored.
 - If auto complete is turned on, selections can be surrounded by paired glyphs.
 - Supports bracket matching and coloring similar to Visual Studio Code (can be turned on and off).
+- Matches blocks opened and closed by keywords (a language's keywordBlocks, e.g. Lua's and Julia's "function" ... "end") and markup tags (a language's tagBlocks, e.g. "<div>" ... "</div>") like brackets: the pair around the cursor is highlighted whole, selected, grown and shrunk.
 - Supports multiple cursors and multiple selections.
 - Optionally highlight the line(s) currently under the cursor(s).
 - Provides auto indent with simplified implementation (can be turned on and off).

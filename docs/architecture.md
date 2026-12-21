@@ -103,7 +103,12 @@ to configure them, can be found [here](wordwrap.md).
 This class keeps track of where bracket pairs (parenthesis, square brackets and
 curly brackets) are in the document so they can be highlighted, colorized and
 selected when this feature is activated. It will also colorize unbalanced brackets
-as errors. Brackets in comments and strings are ignored.
+as errors. Brackets in comments and strings are ignored. Blocks opened and closed
+by keywords (Language::keywordBlocks, words colored as keywords or declarations)
+and by markup tags (Language::tagBlocks: a closing tag closes the elements left
+open inside it, void elements and self closed tags open none) are pairs too, on
+the same nesting levels as brackets; a pair knows how many glyphs its opener and
+closer take, so it is highlighted and selected whole.
 
 #### TextEditor
 

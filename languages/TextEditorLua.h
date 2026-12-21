@@ -570,6 +570,9 @@ yy53:
 			for (auto& keyword : keywords) { language.keywords.insert(keyword); }
 			for (auto& identifier : identifiers) { language.identifiers.insert(identifier); }
 
+			// blocks ("while" and "for" open theirs with "do", "elseif" and "else" stay inside an "if")
+			language.keywordBlocks = {{"function", "end"}, {"do", "end"}, {"if", "end"}, {"repeat", "until"}};
+
 			language.isPunctuation = TextEditorC::isPunctuation;
 			language.getIdentifier = TextEditorC::getIdentifier;
 			language.getNumber = getNumber;

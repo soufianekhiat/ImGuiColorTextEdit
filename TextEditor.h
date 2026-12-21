@@ -816,6 +816,15 @@ public:
 		// does the language use indentation for blocks (e.g Python)
 		bool indentationForBlocks = false;
 
+		// keyword pairs that mark start and end of a block (e.g. Lua's "function" and "end"); a word is
+		// one when the colorizer colored it as a keyword or a declaration; several starts may share an end
+		std::vector<std::pair<std::string, std::string>> keywordBlocks;
+
+		// do markup tags pair up as blocks (e.g. HTML and XML: "<div ...>" with "</div>"); a closing tag
+		// closes the elements left open inside it, void elements (HTML's "br", "img", ...), self closed
+		// tags ("<x/>"), declarations ("<!...>") and processing instructions ("<?...>") make no block
+		bool tagBlocks = false;
+
 		// set of keywords, declarations, identifiers used in the language (can be blank if language doesn't have these features)
 		// if language is not case sensitive, all entries should be in lower case
 
@@ -1828,6 +1837,9 @@ protected:
 	} colorizer;
 
 	// overlay to manage details about bracketed text
+	// a pair of brackets, of keywords (keywordBlocks) or of tags (tagBlocks): where its opener and closer
+	// start and how many glyphs they take on their lines (a bracket one, a keyword its word, a tag from
+	// its '<' to its '>' when that is on the same line, else its name)
 	struct BracketPair {
 		BracketPair(ImWchar startChar, DocPos start, ImWchar endChar, DocPos end, size_t level, bool visible) :
 			startChar(startChar), start(start), endChar(endChar), end(end), level(level), visible(visible) {}
@@ -1840,9 +1852,20 @@ protected:
 		DocPos end;
 		size_t level;
 		bool visible;
+		size_t startLength = 1;
+		size_t endLength = 1;
+		std::string name;	// a keyword pair's opening word, a tag pair's (lower case) name; empty for brackets
+
+		// the last glyph of the closer
+		inline DocPos last() const { return DocPos(end.line, end.index + endLength - 1); }
 
 		inline bool isAfter(DocPos location) const { return start > location; }
-		inline bool isAround(DocPos location) const { return start < location && end >= location; }
+		inline bool isAround(DocPos location) const { return start < location && last() >= location; }
+
+		// where the text inside the pair starts and where the text after it starts (a bracket's next glyph,
+		// which may be on the next line for the blocks of indentation based languages)
+		inline DocPos afterStart(const Document& document) const { return startLength > 1 ? DocPos(start.line, start.index + startLength) : document.getRight(start); }
+		inline DocPos afterEnd(const Document& document) const { return endLength > 1 ? DocPos(end.line, end.index + endLength) : document.getRight(end); }
 
 		inline bool operator ==(const BracketPair& rhs) const { return start == rhs.start && end == rhs.end; }
 	};

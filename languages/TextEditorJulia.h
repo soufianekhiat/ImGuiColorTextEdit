@@ -409,6 +409,11 @@ struct TextEditorJulia {
 			for (auto& declaration : declarations) { language.declarations.insert(declaration); }
 			for (auto& identifier : identifiers) { language.identifiers.insert(identifier); }
 
+			// blocks ("end" inside brackets is an index, not a block's end)
+			for (const char* start : {"function", "macro", "module", "baremodule", "struct", "begin", "let", "quote", "if", "for", "while", "try", "do"}) {
+				language.keywordBlocks.emplace_back(start, "end");
+			}
+
 			language.isPunctuation = isPunctuation;
 			language.getIdentifier = getIdentifier;
 			language.getNumber = getNumber;
